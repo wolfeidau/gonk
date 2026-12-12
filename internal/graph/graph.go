@@ -1,0 +1,121 @@
+package graph
+
+import "maps"
+
+// Graph is the plain intermediate representation shared across discovery,
+// manifest overrides, change filtering, local execution, and Buildkite emission.
+type Graph struct {
+	RootDir        string   `json:"root_dir,omitempty"`
+	GlobalInputs   []string `json:"global_inputs,omitempty"`
+	GlobalExcludes []string `json:"global_excludes,omitempty"`
+	Apps           []*App   `json:"apps,omitempty"`
+	Groups         []*Group `json:"groups,omitempty"`
+	Steps          []*Step  `json:"steps"`
+}
+
+// App describes a discovered or manifest-defined project in the repository.
+type App struct {
+	Name         string   `json:"name"`
+	Dir          string   `json:"dir"`
+	Kind         string   `json:"kind"`
+	Source       string   `json:"source"`
+	ManifestPath string   `json:"manifest_path,omitempty"`
+	Dependencies []string `json:"dependencies,omitempty"`
+}
+
+// Group models a Buildkite group block containing one or more steps.
+type Group struct {
+	Key       string   `json:"key"`
+	Label     string   `json:"label"`
+	DependsOn []string `json:"depends_on,omitempty"`
+	If        string   `json:"if,omitempty"`
+}
+
+// Inputs defines zzglob include and exclude patterns watched by a step.
+type Inputs struct {
+	Include []string `json:"include,omitempty"`
+	Exclude []string `json:"exclude,omitempty"`
+}
+
+// Step is a single runnable command unit in the task graph.
+type Step struct {
+	Key       string            `json:"key"`
+	Label     string            `json:"label,omitempty"`
+	App       string            `json:"app,omitempty"`
+	Group     string            `json:"group,omitempty"`
+	Dir       string            `json:"dir,omitempty"`
+	Command   string            `json:"command"`
+	Env       map[string]string `json:"env,omitempty"`
+	DependsOn []string          `json:"depends_on,omitempty"`
+	Inputs    Inputs            `json:"inputs,omitempty"`
+	AlwaysRun bool              `json:"always_run,omitempty"`
+	Disabled  bool              `json:"disabled,omitempty"`
+	Source    string            `json:"source,omitempty"`
+	CI        *CIMetadata       `json:"ci,omitempty"`
+}
+
+// CIMetadata holds Buildkite-specific attributes ignored by the local runner.
+type CIMetadata struct {
+	Plugins          []map[string]any `json:"plugins,omitempty"`
+	Agents           map[string]any   `json:"agents,omitempty"`
+	Matrix           any              `json:"matrix,omitempty"`
+	Secrets          []string         `json:"secrets,omitempty"`
+	ArtifactPaths    []string         `json:"artifact_paths,omitempty"`
+	Retry            any              `json:"retry,omitempty"`
+	Concurrency      int              `json:"concurrency,omitempty"`
+	ConcurrencyGroup string           `json:"concurrency_group,omitempty"`
+	If               string           `json:"if,omitempty"`
+	TimeoutInMinutes int              `json:"timeout_in_minutes,omitempty"`
+}
+
+// Clone returns a deep copy of the step so plan pruning does not mutate the source graph.
+func (s *Step) Clone() *Step {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if s.Env != nil {
+		cp.Env = maps.Clone(s.Env)
+	}
+	if s.DependsOn != nil {
+		cp.DependsOn = append([]string(nil), s.DependsOn...)
+	}
+	if s.Inputs.Include != nil {
+		cp.Inputs.Include = append([]string(nil), s.Inputs.Include...)
+	}
+	if s.Inputs.Exclude != nil {
+		cp.Inputs.Exclude = append([]string(nil), s.Inputs.Exclude...)
+	}
+	if s.CI != nil {
+		ci := *s.CI
+		if s.CI.Secrets != nil {
+			ci.Secrets = append([]string(nil), s.CI.Secrets...)
+		}
+		if s.CI.ArtifactPaths != nil {
+			ci.ArtifactPaths = append([]string(nil), s.CI.ArtifactPaths...)
+		}
+		if s.CI.Agents != nil {
+			ci.Agents = maps.Clone(s.CI.Agents)
+		}
+		if s.CI.Plugins != nil {
+			ci.Plugins = make([]map[string]any, len(s.CI.Plugins))
+			for i, p := range s.CI.Plugins {
+				ci.Plugins[i] = maps.Clone(p)
+			}
+		}
+		cp.CI = &ci
+	}
+	return &cp
+}
+
+// Clone returns a copy of the group.
+func (g *Group) Clone() *Group {
+	if g == nil {
+		return nil
+	}
+	cp := *g
+	if g.DependsOn != nil {
+		cp.DependsOn = append([]string(nil), g.DependsOn...)
+	}
+	return &cp
+}

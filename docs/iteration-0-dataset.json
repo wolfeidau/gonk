@@ -1,0 +1,555 @@
+[
+  {
+    "name": "pr_single_commit_app_a",
+    "category": "pr",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/main.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true
+  },
+  {
+    "name": "pr_diverged_main_three_dot",
+    "category": "pr",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/main.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true
+  },
+  {
+    "name": "pr_merge_from_main",
+    "category": "pr",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/main.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true
+  },
+  {
+    "name": "pr_edit_then_revert_app_a",
+    "category": "pr",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "docs/README.md"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "docs"
+    ],
+    "ideal_ran": [
+      "always",
+      "docs"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true
+  },
+  {
+    "name": "pr_exclude_markdown_under_app_a",
+    "category": "glob",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/README.md"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always"
+    ],
+    "ideal_ran": [
+      "always"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true
+  },
+  {
+    "name": "pr_file_deletion",
+    "category": "files",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/helper.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true
+  },
+  {
+    "name": "pr_cross_app_rename_git_mv",
+    "category": "files",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-b/util.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-b",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": false,
+    "parity_with_bin": true,
+    "finding": "DEFECT (high): git diff --name-only with default diff.renames=true outputs only destination app-b/util.go and drops deleted source app-a/util.go, silently skipping app-a tests after code is moved out of app-a. Fix: pass --no-renames."
+  },
+  {
+    "name": "pr_non_ascii_utf8_filename",
+    "category": "files",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "\"app-a/caf\\303\\251.go\""
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": false,
+    "parity_with_bin": true,
+    "finding": "DEFECT (medium): git defaults to core.quotePath=true, emitting C-quoted path `\"app-a/caf\\303\\251.go\"`. Leading/trailing quotes break zzglob matching on both `app-a/**` and `**.go`. Fix: pass `-c core.quotePath=false` (or `-z`)."
+  },
+  {
+    "name": "pr_dotfile_buildkite_change",
+    "category": "glob",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      ".buildkite/pipeline.yml"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "app-b"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "app-b"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true
+  },
+  {
+    "name": "pr_docs_only",
+    "category": "pr",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "docs/README.md"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "docs"
+    ],
+    "ideal_ran": [
+      "always",
+      "docs"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true
+  },
+  {
+    "name": "main_single_commit",
+    "category": "main",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/main.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "docs",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": false,
+    "parity_with_bin": true,
+    "finding": "DESIGN NOTE: On main (HEAD == origin/main), buildkite/agent still skips unchanged steps via `git log --first-parent -1` instead of running the full suite by default."
+  },
+  {
+    "name": "main_multi_commit_push",
+    "category": "main",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-b/main.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-b",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "docs",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": false,
+    "parity_with_bin": true,
+    "finding": "DEFECT (high): When multiple commits are pushed to main (or fast-forward merged), `git log --first-parent -1` inspects only HEAD and silently skips app-a changed in HEAD~1."
+  },
+  {
+    "name": "main_merge_commit_two_apps",
+    "category": "main",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/main.go",
+      "app-b/main.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "docs",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": false,
+    "parity_with_bin": true
+  },
+  {
+    "name": "main_initial_root_commit",
+    "category": "main",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      ".buildkite/pipeline.yml",
+      "app-a/helper.go",
+      "app-a/main.go",
+      "app-a/util.go",
+      "app-b/main.go",
+      "docs/README.md",
+      "go.mod"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "docs",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "docs",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true
+  },
+  {
+    "name": "tag_or_rebuild_on_older_main_commit",
+    "category": "tag_rebuild",
+    "diff_base": "origin/main",
+    "changed_paths": [],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "docs",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": false,
+    "parity_with_bin": true,
+    "finding": "DEFECT (critical): Tagging or rebuilding any non-tip commit on main yields HEAD != origin/main and merge-base(origin/main, HEAD) == HEAD. `git diff --name-only HEAD` returns 0 files and silently skips EVERY if_changed step."
+  },
+  {
+    "name": "checkout_shallow_depth1_all_branches",
+    "category": "checkout",
+    "diff_base": "origin/main",
+    "changed_paths": null,
+    "disabled_on_err": true,
+    "diff_err": "git merge-base \"origin/main\" HEAD: exit status 1",
+    "agent_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "docs",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": false,
+    "parity_with_bin": true,
+    "finding": "CAVEAT (safe fail-open): On --depth=1 clones where merge-base is truncated, `git merge-base` fails and buildkite/agent fails open (runs all steps)."
+  },
+  {
+    "name": "checkout_single_branch_without_fetch",
+    "category": "checkout",
+    "diff_base": "origin/main",
+    "changed_paths": null,
+    "disabled_on_err": true,
+    "diff_err": "git rev-parse \"origin/main\": exit status 128",
+    "agent_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "docs",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": false,
+    "parity_with_bin": true,
+    "finding": "CAVEAT (safe fail-open): Single-branch clone lacks refs/remotes/origin/main; with default --fetch-diff-base=false, rev-parse fails and agent fails open (runs all steps)."
+  },
+  {
+    "name": "checkout_single_branch_with_fetch_diff_base",
+    "category": "checkout",
+    "diff_base": "origin/main",
+    "changed_paths": null,
+    "disabled_on_err": true,
+    "diff_err": "git rev-parse \"origin/main\": exit status 128",
+    "agent_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "docs",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": false,
+    "parity_with_bin": true,
+    "finding": "DEFECT (medium): Even with --fetch-diff-base=true, `git fetch -- origin main` in a --single-branch clone only updates FETCH_HEAD (never creates refs/remotes/origin/main because remote.origin.fetch is restricted), so `git rev-parse origin/main` still fails and if_changed disables itself."
+  },
+  {
+    "name": "checkout_buildkite_pr_head_ref_with_fetch_diff_base",
+    "category": "checkout",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/main.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true
+  },
+  {
+    "name": "checkout_buildkite_pr_head_ref_without_fetch",
+    "category": "checkout",
+    "diff_base": "origin/main",
+    "changed_paths": null,
+    "disabled_on_err": true,
+    "diff_err": "git rev-parse \"origin/main\": exit status 128",
+    "agent_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "docs",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": false,
+    "parity_with_bin": true,
+    "finding": "CAVEAT (operational): Default Buildkite PR checkout (`git fetch origin refs/pull/N/head`) does not create refs/remotes/origin/main; with default --fetch-diff-base=false, if_changed silently fails open unless you enable --fetch-diff-base or git-fetch-base-branch."
+  },
+  {
+    "name": "checkout_buildkite_pr_merge_ref",
+    "category": "checkout",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/main.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true
+  },
+  {
+    "name": "checkout_blobless_filter",
+    "category": "checkout",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/main.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true
+  },
+  {
+    "name": "working_tree_dirty_on_pr",
+    "category": "local_dirty",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/main.go",
+      "app-b/main.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": false,
+    "parity_with_bin": true,
+    "finding": "DEFECT (medium): `git diff --name-only \u003cmergeBase\u003e` omits HEAD, so it diffs against the working tree: dirty tracked edits pollute CI (app-b triggered), while untracked files (docs/untracked.md) are missed for local runs."
+  },
+  {
+    "name": "working_tree_dirty_on_main",
+    "category": "local_dirty",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/main.go"
+    ],
+    "disabled_on_err": false,
+    "agent_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "app-b",
+      "docs",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": false,
+    "parity_with_bin": true,
+    "finding": "DEFECT (low): Asymmetric working-tree handling: on PR branches `git diff \u003cmergeBase\u003e` reads dirty tracked files, whereas on main `git log -1` ignores them completely."
+  },
+  {
+    "name": "stale_origin_main_with_fetch_failure",
+    "category": "checkout",
+    "diff_base": "origin/main",
+    "changed_paths": [
+      "app-a/main.go"
+    ],
+    "disabled_on_err": false,
+    "fetch_err": "git fetch -- origin main: exit status 128 (fatal: '/nonexistent/repo.git' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.)",
+    "agent_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "ideal_ran": [
+      "always",
+      "app-a",
+      "go-root-and-nested"
+    ],
+    "matches_ideal": true,
+    "parity_with_bin": true,
+    "finding": "CAVEAT (operational): When --fetch-diff-base fails (network/auth error), buildkite/agent logs an error and continues diffing against whatever stale origin/main already exists locally instead of failing open."
+  }
+]

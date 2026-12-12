@@ -1,0 +1,325 @@
+package main_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/buildkite/go-pipeline"
+	"github.com/stretchr/testify/require"
+
+	"github.com/wolfeidau/gonk/internal/gitfixture"
+	"github.com/wolfeidau/gonk/internal/graph"
+)
+
+var gonkBin string
+
+func TestMain(m *testing.M) {
+	tmpDir, err := os.MkdirTemp("", "gonk-bin-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to create temp dir: %v\n", err)
+		os.Exit(1)
+	}
+
+	goExe := "go"
+	if goroot := runtime.GOROOT(); goroot != "" {
+		goExe = filepath.Join(goroot, "bin", "go")
+	}
+
+	binPath := filepath.Join(tmpDir, "gonk")
+	cmd := exec.Command(goExe, "build", "-o", binPath, ".")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to build gonk binary: %v\n%s\n", err, string(out))
+		_ = os.RemoveAll(tmpDir)
+		os.Exit(1)
+	}
+	gonkBin = binPath
+
+	code := m.Run()
+	_ = os.RemoveAll(tmpDir)
+	os.Exit(code)
+}
+
+func runGonk(t *testing.T, dir string, extraEnv map[string]string, args ...string) (string, string, error) {
+	t.Helper()
+	cmd := exec.Command(gonkBin, args...)
+	cmd.Dir = dir
+
+	var env []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "BUILDKITE_") || kv == "BUILDKITE=true" || strings.HasPrefix(kv, "HOME=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env,
+		"HOME="+t.TempDir(),
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+	)
+	for k, v := range extraEnv {
+		env = append(env, k+"="+v)
+	}
+	cmd.Env = env
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stdout.String(), stderr.String(), err
+}
+
+func setupTwoGoAppsRepo(t *testing.T) (*gitfixture.Repo, string) {
+	t.Helper()
+	r := gitfixture.NewEmpty(t)
+	r.WriteFile("apps/alpha/go.mod", "module example.com/alpha\n\ngo 1.27\n")
+	r.WriteFile("apps/alpha/main.go", "package main\nfunc main() {}\n")
+	r.WriteFile("apps/alpha/.goreleaser.yaml", "version: 2\n")
+	r.WriteFile("apps/alpha/gonk.yaml", `
+steps:
+  lint:
+    command: "echo alpha-lint"
+  test:
+    command: "echo alpha-test"
+    depends_on:
+      - lint
+  build:
+    depends_on:
+      - test
+`)
+	r.WriteFile("apps/beta/go.mod", "module example.com/beta\n\ngo 1.27\n")
+	r.WriteFile("apps/beta/main.go", "package main\nfunc main() {}\n")
+	r.WriteFile("apps/beta/gonk.yaml", `
+steps:
+  lint:
+    command: "echo beta-lint"
+  test:
+    command: "echo beta-test"
+  build:
+    command: "echo beta-build"
+`)
+	r.WriteFile("docs/README.md", "# Docs\n")
+	r.Commit("initial two go apps")
+	r.Push("main")
+
+	r.Branch("feat/alpha-change")
+	r.WriteFile("apps/alpha/main.go", "package main\n// updated\nfunc main() {}\n")
+	r.Commit("edit alpha")
+	r.Push("feat/alpha-change")
+
+	checkout := r.CloneFull("pr-alpha", "feat/alpha-change")
+	return r, checkout
+}
+
+func TestCLIPlanExplainAndJSON(t *testing.T) {
+	_, checkout := setupTwoGoAppsRepo(t)
+
+	// Text plan --explain in CI mode
+	stdout, stderr, err := runGonk(t, checkout, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "plan", "--mode", "ci", "--explain")
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.Contains(t, stdout, "Mode: normal (git diff: ci / diff)")
+	require.Contains(t, stdout, "Discovered apps:")
+	require.Contains(t, stdout, "alpha (kind=go, dir=apps/alpha, source=discovered+manifest, manifest=apps/alpha/gonk.yaml)")
+	require.Contains(t, stdout, "beta (kind=go, dir=apps/beta, source=discovered+manifest, manifest=apps/beta/gonk.yaml)")
+	require.Contains(t, stdout, "[RUN ] alpha-build:")
+	require.Contains(t, stdout, "goreleaser release --snapshot --clean")
+	require.Contains(t, stdout, "[OMIT] beta-test:")
+
+	// JSON output via --dir and --only
+	jsonOut, stderr, err := runGonk(t, t.TempDir(), map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "plan", "--dir", checkout, "--mode", "ci", "--only", "alpha-lint,alpha-test", "--json")
+	require.NoError(t, err, "stderr=%s", stderr)
+
+	var plan graph.Plan
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &plan))
+	require.Len(t, plan.SelectedSteps, 2)
+	require.Equal(t, "alpha-lint", plan.SelectedSteps[0].Key)
+	require.Equal(t, "alpha-test", plan.SelectedSteps[1].Key)
+}
+
+func TestCLIRunExecutesSelectedStepsLocally(t *testing.T) {
+	_, checkout := setupTwoGoAppsRepo(t)
+
+	// Run only alpha-lint and alpha-test (avoiding requiring goreleaser binary in test env).
+	stdout, stderr, err := runGonk(t, checkout, nil,
+		"run", "--base", "origin/main", "--only", "alpha-lint,alpha-test", "--concurrency", "2", "--verbose")
+	require.NoError(t, err, "stdout=%s stderr=%s", stdout, stderr)
+	require.Contains(t, stdout, "[alpha-lint] alpha-lint\n")
+	require.Contains(t, stdout, "[alpha-test] alpha-test\n")
+	require.Contains(t, stderr, "gonk: PASS alpha-lint")
+	require.Contains(t, stderr, "gonk: PASS alpha-test")
+	require.NotContains(t, stdout, "beta-")
+
+	// Local mode picks up dirty working-tree change in beta!
+	gitfixture.WriteFile(t, checkout, "apps/beta/main.go", "package main\n// local dirty\nfunc main() {}\n")
+	stdout, stderr, err = runGonk(t, checkout, nil, "run", "--only", "beta")
+	require.NoError(t, err, "stdout=%s stderr=%s", stdout, stderr)
+	require.Contains(t, stdout, "[beta-lint] beta-lint\n")
+	require.Contains(t, stdout, "[beta-test] beta-test\n")
+	require.Contains(t, stdout, "[beta-build] beta-build\n")
+}
+
+func TestCLIRunNoOpAndKeepGoing(t *testing.T) {
+	r := gitfixture.NewEmpty(t)
+	r.WriteFile("apps/beta/go.mod", "module example.com/beta\n\ngo 1.27\n")
+	r.WriteFile("apps/beta/main.go", "package main\nfunc main() {}\n")
+	r.WriteFile("apps/beta/gonk.yaml", `
+steps:
+  lint:
+    command: "echo fail-lint && exit 1"
+  test:
+    command: "echo pass-test"
+  build:
+    disable: true
+`)
+	r.WriteFile("docs/README.md", "# Docs\n")
+	r.Commit("init")
+	r.Push("main")
+
+	r.Branch("feat/docs")
+	r.WriteFile("docs/README.md", "# Updated\n")
+	r.Commit("docs only")
+	r.Push("feat/docs")
+
+	checkout := r.CloneFull("docs-only", "feat/docs")
+	// Docs-only PR -> no-op exits 0 cleanly.
+	stdout, stderr, err := runGonk(t, checkout, nil, "run", "--mode", "ci", "--base", "origin/main")
+	require.NoError(t, err, "stdout=%s stderr=%s", stdout, stderr)
+	require.Empty(t, stdout)
+	require.Contains(t, stderr, "no steps matched changed files")
+
+	// --all + --keep-going runs both lint (fails) and independent test (passes).
+	stdout, stderr, err = runGonk(t, checkout, nil, "run", "--all", "--keep-going", "--concurrency", "1")
+	require.Error(t, err)
+	require.Contains(t, stdout, "[beta-lint] fail-lint\n")
+	require.Contains(t, stdout, "[beta-test] pass-test\n")
+	require.Contains(t, stderr, "gonk: FAIL beta-lint")
+	require.Contains(t, stderr, "gonk: PASS beta-test")
+}
+
+func TestCLIEmitYAMLJSONAnnotationAndShadow(t *testing.T) {
+	r, checkout := setupTwoGoAppsRepo(t)
+	tmpOut := t.TempDir()
+	annotationPath := filepath.Join(tmpOut, "annotation.md")
+	shadowPath := filepath.Join(tmpOut, "shadow.json")
+
+	// Emit YAML + annotation file (normal filtered PR mode).
+	yamlOut, stderr, err := runGonk(t, checkout, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "emit", "--annotation-out", annotationPath)
+	require.NoError(t, err, "stderr=%s", stderr)
+	// Stdout must be clean Buildkite YAML parseable by go-pipeline.
+	parsed, err := pipeline.Parse(strings.NewReader(yamlOut))
+	require.NoError(t, err)
+	require.Len(t, parsed.Steps, 1)
+	grp, ok := parsed.Steps[0].(*pipeline.GroupStep)
+	require.True(t, ok)
+	require.Equal(t, "alpha", grp.Key)
+	require.Len(t, grp.Steps, 3)
+
+	annBytes, err := os.ReadFile(annotationPath)
+	require.NoError(t, err)
+	require.Contains(t, string(annBytes), "<details>")
+	require.Contains(t, string(annBytes), "<summary>gonk: 3 selected, 3 omitted (mode: normal, base: origin/main)</summary>")
+	require.Contains(t, string(annBytes), "</details>")
+
+	// Emit with --shadow + --shadow-out + --format json: executes ALL 6 steps while recording shadow subset.
+	jsonOut, stderr, err := runGonk(t, checkout, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "emit", "--format", "json", "--shadow", "--shadow-out", shadowPath)
+	require.NoError(t, err, "stderr=%s", stderr)
+	var rawPipe map[string]any
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &rawPipe))
+	stepsSlice, ok := rawPipe["steps"].([]any)
+	require.True(t, ok)
+	require.Len(t, stepsSlice, 2) // both alpha and beta groups emitted in shadow mode!
+
+	shadowBytes, err := os.ReadFile(shadowPath)
+	require.NoError(t, err)
+	var shadowRep graph.ShadowReport
+	require.NoError(t, json.Unmarshal(shadowBytes, &shadowRep))
+	require.True(t, shadowRep.CanFilter)
+	require.Equal(t, []string{"alpha-lint", "alpha-test", "alpha-build"}, shadowRep.WouldSelect)
+	require.Equal(t, []string{"beta-lint", "beta-test", "beta-build"}, shadowRep.WouldOmit)
+
+	// --annotation-only outputs Markdown annotation directly to stdout.
+	annOnly, stderr, err := runGonk(t, checkout, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "emit", "--shadow", "--annotation-only")
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.Contains(t, annOnly, "### Shadow comparison")
+
+	// --fetch-base rescues --single-branch clone!
+	singleClone := r.CloneSingleBranch("single-emit", "feat/alpha-change")
+	singleYAML, stderr, err := runGonk(t, singleClone, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "emit", "--fetch-base")
+	require.NoError(t, err, "stderr=%s", stderr)
+	singleParsed, err := pipeline.Parse(strings.NewReader(singleYAML))
+	require.NoError(t, err)
+	require.Len(t, singleParsed.Steps, 1)
+	require.Equal(t, "alpha", singleParsed.Steps[0].(*pipeline.GroupStep).Key)
+}
+
+func TestCLIEmitDocsOnlyNoOp(t *testing.T) {
+	r := gitfixture.NewEmpty(t)
+	r.WriteFile("go.mod", "module example.com/root\n\ngo 1.27\n")
+	r.WriteFile("main.go", "package main\nfunc main() {}\n")
+	r.WriteFile("docs/README.md", "# Docs\n")
+	r.Commit("init")
+	r.Push("main")
+
+	r.Branch("feat/docs")
+	r.WriteFile("docs/README.md", "# Updated\n")
+	r.Commit("docs only")
+	r.Push("feat/docs")
+
+	checkout := r.CloneFull("docs-emit", "feat/docs")
+	yamlOut, stderr, err := runGonk(t, checkout, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "emit")
+	require.NoError(t, err, "stderr=%s", stderr)
+
+	parsed, err := pipeline.Parse(strings.NewReader(yamlOut))
+	require.NoError(t, err)
+	require.Len(t, parsed.Steps, 1)
+	cs, ok := parsed.Steps[0].(*pipeline.CommandStep)
+	require.True(t, ok)
+	require.Equal(t, graph.NoOpStepKey, cs.Key)
+}
+
+func TestCLIErrorCasesAndHelp(t *testing.T) {
+	dir := t.TempDir()
+
+	// Help exits 0.
+	stdout, _, err := runGonk(t, dir, nil, "help")
+	require.NoError(t, err)
+	require.Contains(t, stdout, "Usage: gonk <command> [flags]")
+
+	// Missing subcommand exits non-zero.
+	_, _, err = runGonk(t, dir, nil)
+	require.Error(t, err)
+
+	// Unknown subcommand exits non-zero.
+	_, _, err = runGonk(t, dir, nil, "bogus")
+	require.Error(t, err)
+
+	// Invalid --mode exits non-zero.
+	_, _, err = runGonk(t, dir, nil, "plan", "--mode", "invalid")
+	require.Error(t, err)
+
+	// --shadow-out without --shadow exits non-zero.
+	_, _, err = runGonk(t, dir, nil, "emit", "--shadow-out", filepath.Join(dir, "s.json"))
+	require.Error(t, err)
+}
