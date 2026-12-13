@@ -124,3 +124,11 @@ When `BUILDKITE_AGENT_BIN` is set (or automatically on Buildkite CI agents), `in
 - [DESIGN.md](DESIGN.md): architecture, invariants, and phased roadmap.
 - [docs/iteration-0-if-changed-teardown.md](docs/iteration-0-if-changed-teardown.md): empirical audit of `buildkite/agent` `if_changed` across 25 scenarios.
 - [docs/shadow-mode-rollout.md](docs/shadow-mode-rollout.md): step-by-step guide to measuring skip accuracy on `main` before enabling selective skipping in production pipelines.
+
+## Built with AI
+
+This project is built with AI-assisted development workflows using tools including [Claude Code](https://claude.ai/code), and [Gemini](https://gemini.google.com).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
