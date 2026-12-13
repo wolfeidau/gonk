@@ -55,13 +55,81 @@ type StepOverride struct {
 	Plugins          []map[string]any  `yaml:"plugins"`
 	Agents           map[string]any    `yaml:"agents"`
 	Matrix           any               `yaml:"matrix"`
-	Secrets          []string          `yaml:"secrets"`
+	Secrets          SecretList        `yaml:"secrets"`
 	ArtifactPaths    []string          `yaml:"artifact_paths"`
 	Retry            any               `yaml:"retry"`
 	Concurrency      int               `yaml:"concurrency"`
 	ConcurrencyGroup string            `yaml:"concurrency_group"`
 	If               string            `yaml:"if"`
 	TimeoutInMinutes int               `yaml:"timeout_in_minutes"`
+}
+
+// SecretList decodes Buildkite secrets in either list form
+// (["API_TOKEN"] or [{key: ..., environment_variable: ...}]) or mapping form ({ENV_VAR: SECRET_KEY}).
+type SecretList []graph.Secret
+
+// UnmarshalYAML implements yaml.Unmarshaler for Buildkite's flexible secrets syntax.
+func (s *SecretList) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.SequenceNode:
+		return s.decodeSequence(node)
+	case yaml.MappingNode:
+		return s.decodeMapping(node)
+	default:
+		return fmt.Errorf("secrets must be a sequence or mapping")
+	}
+}
+
+func (s *SecretList) decodeSequence(node *yaml.Node) error {
+	out := make([]graph.Secret, 0, len(node.Content))
+	for _, item := range node.Content {
+		switch item.Kind {
+		case yaml.ScalarNode:
+			if item.Value == "" {
+				return fmt.Errorf("secret key must not be empty")
+			}
+			out = append(out, graph.Secret{Key: item.Value})
+		case yaml.MappingNode:
+			var sec struct {
+				Key                 string `yaml:"key"`
+				EnvironmentVariable string `yaml:"environment_variable"`
+			}
+			if err := item.Decode(&sec); err != nil {
+				return err
+			}
+			if sec.Key == "" {
+				return fmt.Errorf("secret entry must define key")
+			}
+			out = append(out, graph.Secret{
+				Key:                 sec.Key,
+				EnvironmentVariable: sec.EnvironmentVariable,
+			})
+		default:
+			return fmt.Errorf("unsupported secret entry type")
+		}
+	}
+	*s = out
+	return nil
+}
+
+func (s *SecretList) decodeMapping(node *yaml.Node) error {
+	pairs := make([]graph.Secret, 0, len(node.Content)/2)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		envVar := node.Content[i].Value
+		key := node.Content[i+1].Value
+		if envVar == "" || key == "" {
+			return fmt.Errorf("secret mapping entries must have non-empty env var and secret key")
+		}
+		pairs = append(pairs, graph.Secret{
+			Key:                 key,
+			EnvironmentVariable: envVar,
+		})
+	}
+	slices.SortFunc(pairs, func(a, b graph.Secret) int {
+		return strings.Compare(a.EnvironmentVariable, b.EnvironmentVariable)
+	})
+	*s = pairs
+	return nil
 }
 
 // Apply finds all gonk.yaml files under rootDir and merges them onto g in deterministic order.
@@ -479,7 +547,7 @@ func buildCIMetadata(existing *graph.CIMetadata, ov StepOverride) *graph.CIMetad
 		ci.Matrix = ov.Matrix
 	}
 	if len(ov.Secrets) > 0 {
-		ci.Secrets = appendUnique(ci.Secrets, ov.Secrets...)
+		ci.Secrets = appendUniqueSecrets(ci.Secrets, ov.Secrets...)
 	}
 	if len(ov.ArtifactPaths) > 0 {
 		ci.ArtifactPaths = appendUnique(ci.ArtifactPaths, ov.ArtifactPaths...)
@@ -576,6 +644,24 @@ func renameApp(g *graph.Graph, app *graph.App, newName string) {
 			}
 		}
 	}
+}
+
+func appendUniqueSecrets(dst []graph.Secret, items ...graph.Secret) []graph.Secret {
+	seen := make(map[graph.Secret]struct{}, len(dst))
+	for _, x := range dst {
+		seen[x] = struct{}{}
+	}
+	for _, x := range items {
+		if x.Key == "" {
+			continue
+		}
+		if _, ok := seen[x]; ok {
+			continue
+		}
+		seen[x] = struct{}{}
+		dst = append(dst, x)
+	}
+	return dst
 }
 
 func appendUnique(dst []string, items ...string) []string {

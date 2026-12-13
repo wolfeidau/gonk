@@ -1,0 +1,69 @@
+steps:
+  - key: go-app
+    group: go-app
+    steps:
+      - key: go-app-test
+        label: ':go: go-app test'
+        command: cd examples/go-app && go test -race -count=1 -json ./... > tests.json
+        plugins:
+          - ./.buildkite/plugins/mise-cache:
+              dir: examples/go-app
+              name: mise_go_app
+          - github.com/wolfeidau/go-test-annotate-buildkite-plugin#4064140be6eb80883def24bfdbf079c2fe0b34a2:
+              file: tests.json
+              tparse-version: v0.18.0
+          - ./.buildkite/plugins/go-cache:
+              name: go_test
+        env:
+          GOFLAGS: -race
+          GORACE: atexit_sleep_ms=0
+        artifact_paths:
+          - tests.json
+        retry:
+          automatic:
+            - exit_status: 75
+              limit: 2
+  - key: terraform-app
+    group: terraform-app
+    steps:
+      - key: terraform-app-validate
+        label: 'terraform-app: validate'
+        command: cd examples/terraform-app && terraform init -backend=false -input=false && terraform validate
+        plugins:
+          - ./.buildkite/plugins/mise-cache:
+              dir: examples/terraform-app
+              name: mise_terraform_app
+        retry:
+          automatic:
+            - exit_status: 75
+              limit: 2
+      - key: terraform-app-apply
+        label: 'terraform-app: apply'
+        command: cd examples/terraform-app && terraform init -backend=false -input=false && terraform apply -auto-approve -input=false -no-color
+        plugins:
+          - ./.buildkite/plugins/mise-cache:
+              dir: examples/terraform-app
+              name: mise_terraform_app
+        concurrency: 1
+        concurrency_group: terraform-app/apply
+        depends_on:
+          - terraform-app-validate
+        if: build.branch == "main" && build.env("ENABLE_TERRAFORM_APPLY") == "true"
+        retry:
+          automatic:
+            - exit_status: 75
+              limit: 2
+  - key: web
+    group: web
+    steps:
+      - key: web-test
+        label: 'web: test'
+        command: cd examples/bun-app/apps/web && bun install --frozen-lockfile && bun run test
+        plugins:
+          - ./.buildkite/plugins/mise-cache:
+              dir: examples/bun-app
+              name: mise_bun_app
+        retry:
+          automatic:
+            - exit_status: 75
+              limit: 2

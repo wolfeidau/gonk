@@ -1,0 +1,15 @@
+steps:
+  - key: svc-a
+    group: Service A
+    steps:
+      - key: svc-a-test
+        label: 'svc-a: test'
+        command: go test ./svc-a/...
+  - key: svc-c
+    group: Service C
+    steps:
+      - key: svc-c-test
+        label: 'svc-c: test'
+        command: go test ./svc-c/...
+        depends_on:
+          - svc-a-test

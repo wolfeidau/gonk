@@ -317,3 +317,69 @@ func TestCLIErrorCasesAndHelp(t *testing.T) {
 	_, _, err = runGonk(t, dir, nil, "emit", "--shadow-out", filepath.Join(dir, "s.json"))
 	require.Error(t, err)
 }
+
+func TestCLIEmitMatrixSecretsAndShadowConsistency(t *testing.T) {
+	r := gitfixture.NewEmpty(t)
+	r.WriteFile("apps/svc/go.mod", "module example.com/svc\n\ngo 1.27\n")
+	r.WriteFile("apps/svc/main.go", "package main\nfunc main() {}\n")
+	r.WriteFile("apps/svc/gonk.yaml", `
+steps:
+  lint:
+    disable: true
+  test:
+    matrix:
+      setup:
+        go_version: ["1.26", "1.27"]
+      adjustments:
+        - with:
+            go_version: "1.26"
+          skip: false
+    secrets:
+      SIGNING_KEY: signing_key_secret
+  build:
+    matrix:
+      - linux
+      - darwin
+    secrets:
+      - ARTIFACT_TOKEN
+`)
+	r.WriteFile("apps/other/go.mod", "module example.com/other\n\ngo 1.27\n")
+	r.WriteFile("apps/other/main.go", "package main\nfunc main() {}\n")
+	r.Commit("initial")
+	r.Push("main")
+
+	r.Branch("feat/svc-only")
+	r.WriteFile("apps/svc/main.go", "package main\n// changed\nfunc main() {}\n")
+	r.Commit("edit svc")
+	r.Push("feat/svc-only")
+
+	checkout := r.CloneFull("matrix-secrets", "feat/svc-only")
+	tmpOut := t.TempDir()
+	annPath := filepath.Join(tmpOut, "annotation.md")
+	shadowPath := filepath.Join(tmpOut, "shadow.json")
+
+	yamlOut, stderr, err := runGonk(t, checkout, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "emit", "--shadow", "--annotation-out", annPath, "--shadow-out", shadowPath)
+	require.NoError(t, err, "stderr=%s", stderr)
+
+	// Canonical Buildkite secrets and matrix YAML emitted cleanly and parsed by go-pipeline.
+	require.Contains(t, yamlOut, "SIGNING_KEY: signing_key_secret")
+	require.Contains(t, yamlOut, "- ARTIFACT_TOKEN")
+	parsed, err := pipeline.Parse(strings.NewReader(yamlOut))
+	require.NoError(t, err)
+	require.Len(t, parsed.Steps, 2)
+
+	// Verify shadow JSON and annotation report matching counts (would select 2 svc steps, omit 3 other + 1 disabled).
+	shadowBytes, err := os.ReadFile(shadowPath)
+	require.NoError(t, err)
+	var shadow graph.ShadowReport
+	require.NoError(t, json.Unmarshal(shadowBytes, &shadow))
+	require.True(t, shadow.CanFilter)
+	require.Equal(t, []string{"svc-test", "svc-build"}, shadow.WouldSelect)
+	require.Equal(t, []string{"other-lint", "other-test", "other-build", "svc-lint"}, shadow.WouldOmit)
+
+	annBytes, err := os.ReadFile(annPath)
+	require.NoError(t, err)
+	require.Contains(t, string(annBytes), "shadow would select 2, omit 4")
+}
