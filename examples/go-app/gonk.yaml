@@ -8,7 +8,9 @@ steps:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/go-app
+          name: mise_go_app
       - ./.buildkite/plugins/go-cache:
           name: go_lint
   test:
@@ -17,7 +19,9 @@ steps:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/go-app
+          name: mise_go_app
       - ./.buildkite/plugins/go-cache:
           name: go_test
   build:
@@ -26,6 +30,8 @@ steps:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/go-app
+          name: mise_go_app
       - ./.buildkite/plugins/go-cache:
           name: go_build

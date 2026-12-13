@@ -26,7 +26,7 @@ func TestDiscoverGoModuleWithGoreleaserAndGolangCI(t *testing.T) {
 	g, err := discover.Discover(context.Background(), dir, nil)
 	require.NoError(t, err)
 
-	require.Equal(t, []string{".buildkite/**", "mise.toml", "mise.lock"}, g.GlobalInputs)
+	require.Equal(t, []string{".buildkite/**"}, g.GlobalInputs)
 	require.Len(t, g.Apps, 1)
 	require.Equal(t, "mytool", g.Apps[0].Name)
 	require.Equal(t, ".", g.Apps[0].Dir)
@@ -37,6 +37,9 @@ func TestDiscoverGoModuleWithGoreleaserAndGolangCI(t *testing.T) {
 	for _, s := range g.Steps {
 		byKey[s.Key] = s
 	}
+
+	require.Contains(t, byKey["mytool-test"].Inputs.Include, "mise.toml")
+	require.Contains(t, byKey["mytool-test"].Inputs.Include, "mise.lock")
 
 	require.Equal(t, "golangci-lint run ./...", byKey["mytool-lint"].Command)
 	require.Contains(t, byKey["mytool-lint"].Inputs.Include, ".golangci.{yml,yaml}")
@@ -72,6 +75,7 @@ func TestDiscoverGoModuleFallbackWithoutOptionalTools(t *testing.T) {
 
 func TestDiscoverNestedGoModulesIsolateInputs(t *testing.T) {
 	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, "mise.toml", "[tools]\ngo = \"1.27.4\"\n")
 	gitfixture.WriteFile(t, dir, "go.mod", "module example.com/rootapp\n\ngo 1.27\n")
 	gitfixture.WriteFile(t, dir, "main.go", "package main\nfunc main() {}\n")
 	gitfixture.WriteFile(t, dir, "examples/go-app/go.mod", "module example.com/go-app\n\ngo 1.27\n")
@@ -82,6 +86,15 @@ func TestDiscoverNestedGoModulesIsolateInputs(t *testing.T) {
 	g, err := discover.Discover(context.Background(), dir, nil)
 	require.NoError(t, err)
 	require.Len(t, g.Apps, 2)
+
+	// Editing root mise.lock triggers rootapp ONLY because go-app owns its own mise.toml.
+	rootMisePlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"mise.lock"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"rootapp"}, selectedApps(rootMisePlan))
 
 	// Editing examples/go-app/mise.lock invalidates go-app steps without triggering rootapp.
 	lockPlan, err := graph.Resolve(g, gitdiff.Result{

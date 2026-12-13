@@ -65,7 +65,7 @@ func addGoModule(ctx context.Context, g *graph.Graph, rc goRootContext, dir, app
 		fileExists(filepath.Join(modAbsDir, ".goreleaser.yml"))
 
 	depDirs := traceGoLocalDeps(ctx, rc.absRoot, modAbsDir, logger)
-	baseInclude := goModuleBaseIncludes(rc, dir, modAbsDir, depDirs)
+	baseInclude := goModuleBaseIncludes(rc, dir, depDirs)
 	baseExclude := goModuleExcludes(rc.allGoModDirs, dir)
 
 	lintCmd, lintInclude := goLintConfig(dir, baseInclude, hasLocalGolangCI, rc.hasRootGolangCI)
@@ -153,7 +153,7 @@ func externalRepoRelDir(cleanRoot, cleanMod, depAbs string) (string, bool) {
 	return filepath.ToSlash(rel), true
 }
 
-func goModuleBaseIncludes(rc goRootContext, dir, modAbsDir string, depDirs []string) []string {
+func goModuleBaseIncludes(rc goRootContext, dir string, depDirs []string) []string {
 	inc := []string{
 		prefixGlob(dir, "**/*.go"),
 		prefixGlob(dir, "go.{mod,sum}"),
@@ -161,7 +161,7 @@ func goModuleBaseIncludes(rc goRootContext, dir, modAbsDir string, depDirs []str
 	if rc.hasRootGoWork {
 		inc = appendUnique(inc, "go.work", "go.work.sum")
 	}
-	inc = appendUnique(inc, localToolInputs(dir, modAbsDir)...)
+	inc = appendUnique(inc, appToolInputs(rc.absRoot, dir, "")...)
 
 	for _, depDir := range depDirs {
 		inc = appendUnique(inc, prefixGlob(depDir, "**/*.go"))

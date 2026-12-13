@@ -3,9 +3,11 @@ set -euo pipefail
 
 # Download failures exit with this, so the step's automatic retry catches GitHub outages but not real errors.
 retry_exit=75
+cache_name="${BUILDKITE_PLUGIN_MISE_CACHE_NAME:-mise}"
+mise_dir="${BUILDKITE_PLUGIN_MISE_CACHE_DIR:-.}"
 
-echo "~~~ :recycle: Restoring mise cache"
-buildkite-agent cache restore --name mise
+echo "~~~ :recycle: Restoring mise cache (${cache_name})"
+buildkite-agent cache restore --name "${cache_name}"
 
 if [[ "$(mise --version 2>/dev/null | cut -d' ' -f1)" != "${MISE_VERSION}" ]]; then
   case "$(uname -m)" in
@@ -25,11 +27,18 @@ if [[ "$(mise --version 2>/dev/null | cut -d' ' -f1)" != "${MISE_VERSION}" ]]; t
   tar -xzf "${tmp}/mise.tar.gz" -C "${MISE_DATA_DIR}/bin" --strip-components=2 mise/bin/mise
 fi
 
-echo "~~~ :toolbox: Installing tools from mise.toml"
-mise install --quiet || exit "${retry_exit}"
+echo "~~~ :toolbox: Installing locked tools from ${mise_dir}/mise.toml"
+mise --cd "${mise_dir}" install --locked --quiet || exit "${retry_exit}"
+
+# Prepend resolved bin paths for mise_dir so subsequent hooks (like go-cache running at repo root)
+# and the step command resolve this app's locked tools regardless of working directory.
+tool_paths="$(mise --cd "${mise_dir}" bin-paths | paste -sd: -)"
+if [[ -n "${tool_paths}" ]]; then
+  export PATH="${tool_paths}:${PATH}"
+fi
 
 # Saved as soon as the tools install, because the step's command passing says nothing about them.
 # Branches only restore, matching go-cache, so main never inherits what a branch build wrote.
 if [[ "${BUILDKITE_BRANCH:-}" == "${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-main}" ]]; then
-  buildkite-agent cache save --name mise
+  buildkite-agent cache save --name "${cache_name}"
 fi

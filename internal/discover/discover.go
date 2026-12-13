@@ -133,12 +133,6 @@ func discoverGlobalInputs(absRoot string) []string {
 	if dirExists(filepath.Join(absRoot, ".buildkite")) {
 		inputs = append(inputs, ".buildkite/**")
 	}
-	if fileExists(filepath.Join(absRoot, "mise.toml")) {
-		inputs = append(inputs, "mise.toml", "mise.lock")
-	}
-	if fileExists(filepath.Join(absRoot, "aqua.yaml")) {
-		inputs = append(inputs, "aqua.yaml", "aqua-checksums.json")
-	}
 	return inputs
 }
 
@@ -160,18 +154,31 @@ func reserveUniqueName(baseName, relDir, kind string, used map[string]struct{}) 
 	return candidate
 }
 
-func localToolInputs(dir, absDir string) []string {
-	if dir == "." {
-		return nil
-	}
+// appToolInputs resolves tool-pin files (mise.toml/mise.lock and aqua.yaml/aqua-checksums.json)
+// scoped to the app itself, falling back to wsRoot (if non-empty) and finally repo root.
+// An app with its own mise.toml is isolated from root mise.toml edits.
+func appToolInputs(absRoot, dir, wsRoot string) []string {
 	var inputs []string
-	if fileExists(filepath.Join(absDir, "mise.toml")) || fileExists(filepath.Join(absDir, "mise.lock")) {
-		inputs = append(inputs, prefixGlob(dir, "mise.toml"), prefixGlob(dir, "mise.lock"))
-	}
-	if fileExists(filepath.Join(absDir, "aqua.yaml")) || fileExists(filepath.Join(absDir, "aqua-checksums.json")) {
-		inputs = append(inputs, prefixGlob(dir, "aqua.yaml"), prefixGlob(dir, "aqua-checksums.json"))
-	}
+	inputs = appendUnique(inputs, scopedToolPair(absRoot, dir, wsRoot, "mise.toml", "mise.lock")...)
+	inputs = appendUnique(inputs, scopedToolPair(absRoot, dir, wsRoot, "aqua.yaml", "aqua-checksums.json")...)
 	return inputs
+}
+
+func scopedToolPair(absRoot, dir, wsRoot, primary, lockfile string) []string {
+	candidates := []string{dir}
+	if wsRoot != "" && wsRoot != dir {
+		candidates = append(candidates, wsRoot)
+	}
+	if dir != "." && wsRoot != "." {
+		candidates = append(candidates, ".")
+	}
+	for _, cand := range candidates {
+		absDir := repoAbsDir(absRoot, cand)
+		if fileExists(filepath.Join(absDir, primary)) || fileExists(filepath.Join(absDir, lockfile)) {
+			return []string{prefixGlob(cand, primary), prefixGlob(cand, lockfile)}
+		}
+	}
+	return nil
 }
 
 func repoAbsDir(absRoot, relDir string) string {

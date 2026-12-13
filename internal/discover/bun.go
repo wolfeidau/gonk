@@ -130,9 +130,7 @@ func indexBunWorkspaces(pkgs map[string]*bunPackage) map[string]map[string]*bunP
 
 func addBunPackage(g *graph.Graph, absRoot string, bp *bunPackage, wsMembers map[string]*bunPackage, actions []string, appName string, logger *slog.Logger) {
 	depDirs := traceBunWorkspaceDeps(bp, wsMembers)
-	pkgAbsDir := repoAbsDir(absRoot, bp.dir)
-
-	baseInclude := bunBaseIncludes(absRoot, bp, pkgAbsDir, depDirs)
+	baseInclude := bunBaseIncludes(absRoot, bp, depDirs)
 	baseExclude := bunExcludes(bp)
 
 	g.Apps = append(g.Apps, &graph.App{
@@ -212,9 +210,9 @@ func allDeclaredDeps(pkg packageJSON) []string {
 	return slices.Compact(names)
 }
 
-func bunBaseIncludes(absRoot string, bp *bunPackage, pkgAbsDir string, depDirs []string) []string {
+func bunBaseIncludes(absRoot string, bp *bunPackage, depDirs []string) []string {
 	inc := []string{prefixGlob(bp.dir, "**")}
-	inc = appendUnique(inc, localToolInputs(bp.dir, pkgAbsDir)...)
+	inc = appendUnique(inc, appToolInputs(absRoot, bp.dir, bp.wsRoot)...)
 
 	if bp.wsRoot != bp.dir {
 		inc = appendUnique(inc, prefixGlob(bp.wsRoot, "package.json"))
@@ -225,7 +223,6 @@ func bunBaseIncludes(absRoot string, bp *bunPackage, pkgAbsDir string, depDirs [
 		if fileExists(filepath.Join(wsAbsDir, "bun.lockb")) {
 			inc = appendUnique(inc, prefixGlob(bp.wsRoot, "bun.lockb"))
 		}
-		inc = appendUnique(inc, localToolInputs(bp.wsRoot, wsAbsDir)...)
 	}
 
 	for _, depDir := range depDirs {

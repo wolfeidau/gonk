@@ -9,7 +9,9 @@ steps:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/bun-app
+          name: mise_bun_app
   test:
     command: "bun install --frozen-lockfile && bun run test"
     retry:
@@ -17,7 +19,9 @@ steps:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/bun-app
+          name: mise_bun_app
   build:
     command: "bun install --frozen-lockfile && bun run build"
     retry:
@@ -25,4 +29,6 @@ steps:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/bun-app
+          name: mise_bun_app

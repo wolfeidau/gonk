@@ -5,21 +5,27 @@ steps:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/terraform-app
+          name: mise_terraform_app
   validate:
     retry:
       automatic:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/terraform-app
+          name: mise_terraform_app
   tflint:
     retry:
       automatic:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/terraform-app
+          name: mise_terraform_app
   plan:
     command: "terraform init -backend=false -input=false && terraform plan -input=false -no-color"
     depends_on:
@@ -29,7 +35,9 @@ steps:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/terraform-app
+          name: mise_terraform_app
   apply:
     command: "terraform init -backend=false -input=false && terraform apply -auto-approve -input=false -no-color"
     depends_on:
@@ -42,4 +50,6 @@ steps:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/terraform-app
+          name: mise_terraform_app

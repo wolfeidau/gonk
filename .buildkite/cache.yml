@@ -35,3 +35,39 @@ caches:
       - { checksum: [mise.toml, mise.lock, ".buildkite/plugins/mise-cache/hooks/*"] }
     target_paths:
       - ~/.cache/gonk-mise
+  - name: mise_go_app
+    cache_key:
+      - gonk-mise-go-app-v1
+      - { agent: os }
+      - { agent: arch }
+      - { env: MISE_VERSION }
+      - { checksum: ["examples/go-app/mise.toml", "examples/go-app/mise.lock", ".buildkite/plugins/mise-cache/hooks/*"] }
+    target_paths:
+      - ~/.cache/gonk-mise_go_app
+  - name: mise_shared_go
+    cache_key:
+      - gonk-mise-shared-go-v1
+      - { agent: os }
+      - { agent: arch }
+      - { env: MISE_VERSION }
+      - { checksum: ["examples/shared-go/mise.toml", "examples/shared-go/mise.lock", ".buildkite/plugins/mise-cache/hooks/*"] }
+    target_paths:
+      - ~/.cache/gonk-mise_shared_go
+  - name: mise_terraform_app
+    cache_key:
+      - gonk-mise-terraform-app-v1
+      - { agent: os }
+      - { agent: arch }
+      - { env: MISE_VERSION }
+      - { checksum: ["examples/terraform-app/mise.toml", "examples/terraform-app/mise.lock", ".buildkite/plugins/mise-cache/hooks/*"] }
+    target_paths:
+      - ~/.cache/gonk-mise_terraform_app
+  - name: mise_bun_app
+    cache_key:
+      - gonk-mise-bun-app-v1
+      - { agent: os }
+      - { agent: arch }
+      - { env: MISE_VERSION }
+      - { checksum: ["examples/bun-app/mise.toml", "examples/bun-app/mise.lock", ".buildkite/plugins/mise-cache/hooks/*"] }
+    target_paths:
+      - ~/.cache/gonk-mise_bun_app
