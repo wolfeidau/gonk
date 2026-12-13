@@ -9,8 +9,8 @@ buildkite-agent cache restore --name mise
 
 if [[ "$(mise --version 2>/dev/null | cut -d' ' -f1)" != "${MISE_VERSION}" ]]; then
   case "$(uname -m)" in
-    x86_64) arch="x64" sha="ff81b3a813edbb1e884a0a68b0c1f1aa726f15f6c4e47606f83359fb12beb009" ;;
-    aarch64 | arm64) arch="arm64" sha="d2b1f015317baff1e3a1486ff323a1a3c571e6b7233778318dd39d5349d42062" ;;
+    x86_64) arch="x64" sha="63f11b397341161da357890df744606eae4734f8adfa9253ffefc6c106590424" ;;
+    aarch64 | arm64) arch="arm64" sha="e32ee2b14b1576ec934e1faf711b087f2a38b85404cf47cda388bc5d22948986" ;;
     *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
   esac
   echo "~~~ :toolbox: Installing mise ${MISE_VERSION}"
