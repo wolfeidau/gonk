@@ -22,6 +22,12 @@ import (
 	"github.com/wolfeidau/gonk/internal/runner"
 )
 
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
+
 func main() {
 	os.Exit(mainExitCode())
 }
@@ -53,6 +59,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runExec(ctx, args[1:], stdout, stderr)
 	case "emit":
 		return runEmit(ctx, args[1:], stdout, stderr)
+	case "version", "--version", "-v":
+		_, err := fmt.Fprintf(stdout, "gonk %s (commit %s, built %s)\n", version, commit, date)
+		return err
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return nil
@@ -66,9 +75,10 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprint(w, `Usage: gonk <command> [flags]
 
 Commands:
-  plan    Inspect discovered projects, changed files, and selected/omitted steps
-  run     Execute selected steps locally in depends_on order
-  emit    Emit Buildkite pipeline YAML/JSON and collapsible <details> annotation
+  plan     Inspect discovered projects, changed files, and selected/omitted steps
+  run      Execute selected steps locally in depends_on order
+  emit     Emit Buildkite pipeline YAML/JSON and collapsible <details> annotation
+  version  Print build version metadata
 
 Run "gonk <command> --help" for command-specific flags.
 `)

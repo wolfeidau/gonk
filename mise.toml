@@ -3,6 +3,10 @@ experimental = true
 lockfile = true
 
 [tools]
+cosign = "3.1.4"
+gh = "2.105.0"
 go = "1.27.4"
 golangci-lint = "2.15.0"
+goreleaser = "2.20.6"
 shellcheck = "0.11.0"
+syft = "1.57.2"
