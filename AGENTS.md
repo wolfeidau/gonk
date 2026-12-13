@@ -29,7 +29,7 @@ BUILDKITE_AGENT_BIN=/path/to/buildkite-agent go test -v -count=1 ./internal/agen
 Also run `shellcheck` on repository shell scripts and local Buildkite plugin hooks:
 
 ```sh
-shellcheck install.sh .buildkite/emit.sh .buildkite/plugins/*/hooks/*
+shellcheck install.sh .buildkite/plugins/*/hooks/*
 ```
 
 ## Guiding principles

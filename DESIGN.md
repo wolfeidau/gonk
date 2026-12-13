@@ -82,7 +82,7 @@ Each app (and optionally the repo root) may contain a small override manifest (f
 
 ```text
 gonk/
-├── .buildkite/               # CI pipeline, emit.sh, release pipeline, local cache plugins
+├── .buildkite/               # CI pipeline, release pipeline, local cache plugins
 ├── .goreleaser.yaml          # Static multi-arch release archives, SBOMs, split checksums
 ├── AGENTS.md
 ├── DESIGN.md

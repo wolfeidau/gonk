@@ -47,7 +47,7 @@ func runGonk(t *testing.T, dir string, extraEnv map[string]string, args ...strin
 
 	var env []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "BUILDKITE_") || kv == "BUILDKITE=true" || strings.HasPrefix(kv, "HOME=") {
+		if strings.HasPrefix(kv, "BUILDKITE_") || kv == "BUILDKITE=true" || strings.HasPrefix(kv, "GONK_") || strings.HasPrefix(kv, "HOME=") {
 			continue
 		}
 		env = append(env, kv)
@@ -386,4 +386,118 @@ steps:
 	annBytes, err := os.ReadFile(annPath)
 	require.NoError(t, err)
 	require.Contains(t, string(annBytes), "shadow would select 2, omit 4")
+}
+
+func TestCLIEmitEnvVarsAnnotateAndDefaultBranchShadow(t *testing.T) {
+	r, checkout := setupTwoGoAppsRepo(t)
+	singleClone := r.CloneSingleBranch("single-env-emit", "feat/alpha-change")
+	tmpOut := t.TempDir()
+
+	argsLog := filepath.Join(tmpOut, "agent-args.txt")
+	stdinLog := filepath.Join(tmpOut, "agent-stdin.md")
+	fakeAgent := filepath.Join(tmpOut, "fake-buildkite-agent")
+	script := fmt.Sprintf("#!/bin/sh\nset -eu\nprintf '%%s\\n' \"$@\" > %q\ncat > %q\necho 'agent-annotate-ok'\n", argsLog, stdinLog)
+	require.NoError(t, os.WriteFile(fakeAgent, []byte(script), 0o755))
+
+	pipePath := filepath.Join(tmpOut, "gonk-pipeline.yml")
+	shadowPath := filepath.Join(tmpOut, "gonk-shadow.json")
+
+	// 1. PR branch with GONK_SHADOW=default-branch: skips shadow mode without error,
+	//    fetches base via GONK_FETCH_BASE, pipes annotation via GONK_ANNOTATE, and keeps stdout pure YAML.
+	yamlOut, stderr, err := runGonk(t, singleClone, map[string]string{
+		"BUILDKITE_BRANCH":                   "feat/alpha-change",
+		"BUILDKITE_PIPELINE_DEFAULT_BRANCH":  "main",
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+		"BUILDKITE_AGENT_BIN":                fakeAgent,
+		"GONK_FETCH_BASE":                    "true",
+		"GONK_SHADOW":                        "default-branch",
+		"GONK_ANNOTATE":                      "true",
+		"GONK_ANNOTATION_STYLE":              "warning",
+		"GONK_ANNOTATION_CONTEXT":            "custom-gonk",
+		"GONK_PIPELINE_OUT":                  pipePath,
+		"GONK_SHADOW_OUT":                    shadowPath,
+	}, "emit")
+	require.NoError(t, err, "stderr=%s", stderr)
+
+	// Fake agent stdout must go to stderr, never polluting pipeline YAML on stdout.
+	require.Contains(t, stderr, "agent-annotate-ok")
+	require.NotContains(t, yamlOut, "agent-annotate-ok")
+
+	parsed, err := pipeline.Parse(strings.NewReader(yamlOut))
+	require.NoError(t, err)
+	require.Len(t, parsed.Steps, 1)
+	require.Equal(t, "alpha", parsed.Steps[0].(*pipeline.GroupStep).Key)
+
+	pipeBytes, err := os.ReadFile(pipePath)
+	require.NoError(t, err)
+	require.YAMLEq(t, yamlOut, string(pipeBytes))
+
+	argsBytes, err := os.ReadFile(argsLog)
+	require.NoError(t, err)
+	require.Equal(t, "annotate\n--style\nwarning\n--context\ncustom-gonk\n", string(argsBytes))
+
+	stdinBytes, err := os.ReadFile(stdinLog)
+	require.NoError(t, err)
+	require.Contains(t, string(stdinBytes), "<details>")
+	require.Contains(t, string(stdinBytes), "3 selected, 3 omitted")
+
+	// Shadow file must not be written when default-branch shadow is inactive on a PR.
+	_, err = os.Stat(shadowPath)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	// 2. Default branch (main) with GONK_SHADOW=default-branch: activates shadow mode and writes shadow JSON.
+	mainYAML, stderr, err := runGonk(t, checkout, map[string]string{
+		"BUILDKITE_BRANCH":                  "main",
+		"BUILDKITE_PIPELINE_DEFAULT_BRANCH": "main",
+		"GONK_SHADOW":                       "default-branch",
+		"GONK_SHADOW_OUT":                   shadowPath,
+	}, "emit")
+	require.NoError(t, err, "stderr=%s", stderr)
+	mainParsed, err := pipeline.Parse(strings.NewReader(mainYAML))
+	require.NoError(t, err)
+	require.Len(t, mainParsed.Steps, 2)
+
+	shadowBytes, err := os.ReadFile(shadowPath)
+	require.NoError(t, err)
+	var shadowRep graph.ShadowReport
+	require.NoError(t, json.Unmarshal(shadowBytes, &shadowRep))
+	require.True(t, shadowRep.CanFilter)
+
+	// 3. Tag build with GONK_SHADOW=default-branch also activates shadow mode.
+	tagShadowPath := filepath.Join(tmpOut, "tag-shadow.json")
+	_, stderr, err = runGonk(t, checkout, map[string]string{
+		"BUILDKITE_BRANCH": "v0.1.0",
+		"BUILDKITE_TAG":    "v0.1.0",
+		"GONK_SHADOW":      "default-branch",
+		"GONK_SHADOW_OUT":  tagShadowPath,
+	}, "emit")
+	require.NoError(t, err, "stderr=%s", stderr)
+	_, err = os.Stat(tagShadowPath)
+	require.NoError(t, err)
+
+	// 4. CLI flags override GONK_* env vars.
+	overrideJSON, stderr, err := runGonk(t, checkout, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+		"GONK_ONLY":                          "beta",
+		"GONK_SHADOW":                        "true",
+	}, "plan", "--mode", "ci", "--only", "alpha-lint", "--shadow=false", "--json")
+	require.NoError(t, err, "stderr=%s", stderr)
+	var overridePlan graph.Plan
+	require.NoError(t, json.Unmarshal([]byte(overrideJSON), &overridePlan))
+	require.Nil(t, overridePlan.Shadow)
+	require.Len(t, overridePlan.SelectedSteps, 1)
+	require.Equal(t, "alpha-lint", overridePlan.SelectedSteps[0].Key)
+
+	// 5. Invalid GONK_* env vars fail fast with descriptive errors.
+	_, stderr, err = runGonk(t, checkout, map[string]string{"GONK_FETCH_BASE": "notabool"}, "emit")
+	require.Error(t, err)
+	require.Contains(t, stderr, "GONK_FETCH_BASE")
+
+	_, stderr, err = runGonk(t, checkout, map[string]string{"GONK_SHADOW": "sometimes"}, "emit")
+	require.Error(t, err)
+	require.Contains(t, stderr, "GONK_SHADOW")
+
+	_, stderr, err = runGonk(t, checkout, map[string]string{"GONK_ANNOTATE": "maybe"}, "emit")
+	require.Error(t, err)
+	require.Contains(t, stderr, "GONK_ANNOTATE")
 }

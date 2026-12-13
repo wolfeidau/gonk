@@ -6,11 +6,18 @@ steps:
         # mise-cache exits 75 when GitHub downloads fail.
         - exit_status: 75
           limit: 2
+    env:
+      GONK_FETCH_BASE: "true"
+      GONK_SHADOW: "default-branch"
+      GONK_ANNOTATE: "true"
+      GONK_PIPELINE_OUT: gonk-pipeline.yml
+      GONK_ANNOTATION_OUT: gonk-annotation.md
+      GONK_SHADOW_OUT: gonk-shadow.json
     artifact_paths:
       - gonk-pipeline.yml
       - gonk-annotation.md
       - gonk-shadow.json
-    command: .buildkite/emit.sh
+    command: go run ./cmd/gonk emit | buildkite-agent pipeline upload --no-interpolation
     plugins:
       - ./.buildkite/plugins/mise-cache: ~
       - ./.buildkite/plugins/go-cache:
