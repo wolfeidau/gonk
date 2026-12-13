@@ -1,0 +1,4 @@
+steps:
+  - key: gonk-noop
+    label: No matching steps
+    command: 'echo ''gonk: no steps matched changed files'''

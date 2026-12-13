@@ -1,0 +1,88 @@
+{
+  "can_filter": true,
+  "reason": "default branch build (main)",
+  "changed_paths": [
+    "examples/terraform-app/modules/label/main.tf"
+  ],
+  "would_select": [
+    "terraform-app-validate",
+    "terraform-app-apply"
+  ],
+  "would_omit": [
+    "go-app-test",
+    "web-test"
+  ],
+  "would_noop": false,
+  "decisions": [
+    {
+      "key": "go-app-test",
+      "label": ":go: go-app test",
+      "app": "go-app",
+      "group": "go-app",
+      "selected": false,
+      "reason": "no changed files matched inputs",
+      "effective_inputs": {
+        "include": [
+          "examples/go-app/**/*.go",
+          "examples/go-app/go.{mod,sum}",
+          ".buildkite/**",
+          "gonk.yaml"
+        ]
+      }
+    },
+    {
+      "key": "terraform-app-validate",
+      "label": "terraform-app: validate",
+      "app": "terraform-app",
+      "group": "terraform-app",
+      "selected": true,
+      "reason": "matched \"examples/terraform-app/modules/label/**/*.tf\" (examples/terraform-app/modules/label/main.tf)",
+      "matched_paths": [
+        "examples/terraform-app/modules/label/main.tf"
+      ],
+      "effective_inputs": {
+        "include": [
+          "examples/terraform-app/*.tf",
+          "examples/terraform-app/modules/label/**/*.tf",
+          ".buildkite/**",
+          "gonk.yaml"
+        ]
+      }
+    },
+    {
+      "key": "terraform-app-apply",
+      "label": "terraform-app: apply",
+      "app": "terraform-app",
+      "group": "terraform-app",
+      "selected": true,
+      "reason": "matched \"examples/terraform-app/modules/label/**/*.tf\" (examples/terraform-app/modules/label/main.tf)",
+      "matched_paths": [
+        "examples/terraform-app/modules/label/main.tf"
+      ],
+      "effective_inputs": {
+        "include": [
+          "examples/terraform-app/*.tf",
+          "examples/terraform-app/modules/label/**/*.tf",
+          ".buildkite/**",
+          "gonk.yaml"
+        ]
+      }
+    },
+    {
+      "key": "web-test",
+      "label": "web: test",
+      "app": "web",
+      "group": "web",
+      "selected": false,
+      "reason": "no changed files matched inputs",
+      "effective_inputs": {
+        "include": [
+          "examples/bun-app/apps/web/**",
+          "examples/bun-app/bun.lock",
+          ".buildkite/**",
+          "gonk.yaml"
+        ]
+      }
+    }
+  ]
+}

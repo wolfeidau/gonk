@@ -42,7 +42,7 @@ func TestEmitYAMLAndRoundTripParse(t *testing.T) {
 				CI: &graph.CIMetadata{
 					Agents:        map[string]any{"queue": "default"},
 					ArtifactPaths: []string{"coverage.out"},
-					Secrets:       []string{"API_TOKEN"},
+					Secrets:       []graph.Secret{{Key: "API_TOKEN"}},
 					Plugins: []map[string]any{
 						{"docker#v5.12.0": map[string]any{"image": "golang:1.27"}},
 					},

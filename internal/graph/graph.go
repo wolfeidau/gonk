@@ -54,12 +54,18 @@ type Step struct {
 	CI        *CIMetadata       `json:"ci,omitempty"`
 }
 
+// Secret represents a Buildkite secret reference, optionally bound to a custom env var.
+type Secret struct {
+	Key                 string `json:"key"`
+	EnvironmentVariable string `json:"environment_variable,omitempty"`
+}
+
 // CIMetadata holds Buildkite-specific attributes ignored by the local runner.
 type CIMetadata struct {
 	Plugins          []map[string]any `json:"plugins,omitempty"`
 	Agents           map[string]any   `json:"agents,omitempty"`
 	Matrix           any              `json:"matrix,omitempty"`
-	Secrets          []string         `json:"secrets,omitempty"`
+	Secrets          []Secret         `json:"secrets,omitempty"`
 	ArtifactPaths    []string         `json:"artifact_paths,omitempty"`
 	Retry            any              `json:"retry,omitempty"`
 	Concurrency      int              `json:"concurrency,omitempty"`
@@ -89,7 +95,7 @@ func (s *Step) Clone() *Step {
 	if s.CI != nil {
 		ci := *s.CI
 		if s.CI.Secrets != nil {
-			ci.Secrets = append([]string(nil), s.CI.Secrets...)
+			ci.Secrets = append([]Secret(nil), s.CI.Secrets...)
 		}
 		if s.CI.ArtifactPaths != nil {
 			ci.ArtifactPaths = append([]string(nil), s.CI.ArtifactPaths...)

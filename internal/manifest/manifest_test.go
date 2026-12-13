@@ -127,3 +127,56 @@ steps:
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "must define command")
 }
+
+func TestApplyMatrixAndSecretsForms(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, "go.mod", "module example.com/svc\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "gonk.yaml", `
+steps:
+  test:
+    matrix:
+      setup:
+        go_version: ["1.26", "1.27"]
+        arch: ["amd64", "arm64"]
+      adjustments:
+        - with:
+            go_version: "1.26"
+            arch: "arm64"
+          skip: true
+    secrets:
+      - API_TOKEN
+      - key: deploy_key
+        environment_variable: DEPLOY_KEY
+  build:
+    matrix:
+      - linux
+      - darwin
+    secrets:
+      SIGNING_TOKEN: release_signing_token
+      ARTIFACT_TOKEN: artifact_upload_token
+`)
+
+	g, err := discover.Discover(context.Background(), dir, nil)
+	require.NoError(t, err)
+	require.NoError(t, manifest.Apply(context.Background(), dir, g, nil))
+
+	byKey := map[string]*graph.Step{}
+	for _, s := range g.Steps {
+		byKey[s.Key] = s
+	}
+
+	require.NotNil(t, byKey["svc-test"].CI)
+	require.NotNil(t, byKey["svc-test"].CI.Matrix)
+	require.Equal(t, []graph.Secret{
+		{Key: "API_TOKEN"},
+		{Key: "deploy_key", EnvironmentVariable: "DEPLOY_KEY"},
+	}, byKey["svc-test"].CI.Secrets)
+
+	require.NotNil(t, byKey["svc-build"].CI)
+	require.Equal(t, []any{"linux", "darwin"}, byKey["svc-build"].CI.Matrix)
+	// Mapping secrets are sorted deterministically by environment_variable.
+	require.Equal(t, []graph.Secret{
+		{Key: "artifact_upload_token", EnvironmentVariable: "ARTIFACT_TOKEN"},
+		{Key: "release_signing_token", EnvironmentVariable: "SIGNING_TOKEN"},
+	}, byKey["svc-build"].CI.Secrets)
+}
