@@ -3,7 +3,7 @@ group: ":mag: gonk"
 steps:
   lint:
     label: ":golangci-lint: lint"
-    command: "go mod tidy -diff && golangci-lint run --timeout 3m && shellcheck .buildkite/plugins/*/hooks/*"
+    command: "go mod tidy -diff && golangci-lint run --timeout 3m && shellcheck .buildkite/emit.sh .buildkite/plugins/*/hooks/*"
     retry:
       automatic:
         # mise-cache exits 75 when GitHub downloads fail.
