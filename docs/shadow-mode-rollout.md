@@ -16,23 +16,23 @@ If git diff fails (for example a broken fetch or shallow `--depth=1` clone), sha
 
 ## Recommended Buildkite wiring
 
-In [.buildkite/emit.sh](../.buildkite/emit.sh), shadow mode is enabled on `main` and tags while PR branches run normal selective skipping:
+In [.buildkite/pipeline.yml](../.buildkite/pipeline.yml), `GONK_SHADOW: "default-branch"` enables shadow mode on `main` and tags while PR branches run normal selective skipping:
 
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-args=(emit --fetch-base --annotation-out gonk-annotation.md)
-if [[ "${BUILDKITE_BRANCH:-}" == "${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-main}" ]] || [[ -n "${BUILDKITE_TAG:-}" ]]; then
-  args+=(--shadow --shadow-out gonk-shadow.json)
-fi
-
-go run ./cmd/gonk "${args[@]}" > gonk-pipeline.yml
-buildkite-agent annotate --style info --context gonk-plan < gonk-annotation.md
-buildkite-agent pipeline upload --no-interpolation gonk-pipeline.yml
+```yaml
+steps:
+  - label: ":pipeline: gonk emit"
+    key: gonk-emit
+    env:
+      GONK_FETCH_BASE: "true"
+      GONK_SHADOW: "default-branch"
+      GONK_ANNOTATE: "true"
+      GONK_SHADOW_OUT: gonk-shadow.json
+    artifact_paths:
+      - gonk-shadow.json
+    command: gonk emit | buildkite-agent pipeline upload --no-interpolation
 ```
 
-During initial rollout on a new repository, pass `--shadow --shadow-out gonk-shadow.json` unconditionally on both PRs and `main` until the graduation criteria below are met.
+During initial rollout on a new repository, set `GONK_SHADOW: "true"` unconditionally on both PRs and `main` until the graduation criteria below are met, then switch to `GONK_SHADOW: "default-branch"`.
 
 ## Inspecting `gonk-shadow.json`
 

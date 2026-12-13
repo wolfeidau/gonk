@@ -90,22 +90,43 @@ type commonFlags struct {
 	mode      string
 	fetchBase bool
 	all       bool
-	shadow    bool
+	shadow    shadowMode
 	only      stringSliceFlag
 	verbose   bool
 }
 
-func registerCommonFlags(fs *flag.FlagSet, defaultMode string) *commonFlags {
-	c := &commonFlags{}
-	fs.StringVar(&c.dir, "dir", ".", "Repository root directory")
-	fs.StringVar(&c.base, "base", "", "Explicit git base ref to diff against (e.g. origin/main)")
-	fs.StringVar(&c.mode, "mode", defaultMode, "Diff mode: local or ci")
-	fs.BoolVar(&c.fetchBase, "fetch-base", false, "Fetch base ref from remote using an explicit refspec")
-	fs.BoolVar(&c.all, "all", false, "Run all enabled steps regardless of git diff")
-	fs.BoolVar(&c.shadow, "shadow", false, "Run full pipeline while recording would-be change-filtered subset")
-	fs.Var(&c.only, "only", "Limit execution to specific step keys or app names (comma-separated or repeatable)")
-	fs.BoolVar(&c.verbose, "verbose", false, "Enable debug logging to stderr")
-	return c
+func registerCommonFlags(fs *flag.FlagSet, defaultMode string) (*commonFlags, error) {
+	fetchBase, err := envBool("GONK_FETCH_BASE")
+	if err != nil {
+		return nil, err
+	}
+	all, err := envBool("GONK_ALL")
+	if err != nil {
+		return nil, err
+	}
+	shadow, err := envShadow("GONK_SHADOW")
+	if err != nil {
+		return nil, err
+	}
+	verbose, err := envBool("GONK_VERBOSE")
+	if err != nil {
+		return nil, err
+	}
+
+	c := &commonFlags{shadow: shadow}
+	if onlyEnv := os.Getenv("GONK_ONLY"); onlyEnv != "" {
+		c.only.setEnvDefault(onlyEnv)
+	}
+
+	fs.StringVar(&c.dir, "dir", envString("GONK_DIR", "."), "Repository root directory (env: GONK_DIR)")
+	fs.StringVar(&c.base, "base", envString("GONK_BASE", ""), "Explicit git base ref to diff against (env: GONK_BASE)")
+	fs.StringVar(&c.mode, "mode", envString("GONK_MODE", defaultMode), "Diff mode: local or ci (env: GONK_MODE)")
+	fs.BoolVar(&c.fetchBase, "fetch-base", fetchBase, "Fetch base ref from remote using an explicit refspec (env: GONK_FETCH_BASE)")
+	fs.BoolVar(&c.all, "all", all, "Run all enabled steps regardless of git diff (env: GONK_ALL)")
+	fs.Var(&c.shadow, "shadow", "Shadow mode: false, true, or default-branch (env: GONK_SHADOW)")
+	fs.Var(&c.only, "only", "Limit execution to specific step keys or app names (env: GONK_ONLY)")
+	fs.BoolVar(&c.verbose, "verbose", verbose, "Enable debug logging to stderr (env: GONK_VERBOSE)")
+	return c, nil
 }
 
 func (c *commonFlags) logger(stderr io.Writer) *slog.Logger {
@@ -141,19 +162,20 @@ func resolvePlan(ctx context.Context, c *commonFlags, logger *slog.Logger) (*gra
 		return nil, fmt.Errorf("manifest error: %w", err)
 	}
 
+	shadowActive := c.shadow.active()
 	diffRes := gitdiff.Detect(ctx, gitdiff.Options{
 		Dir:       c.dir,
 		Mode:      mode,
 		BaseRef:   c.base,
 		FetchBase: c.fetchBase,
-		Shadow:    c.shadow,
+		Shadow:    shadowActive,
 		All:       c.all,
 		Logger:    logger,
 	})
 
 	plan, err := graph.Resolve(g, diffRes, graph.ResolveOptions{
-		Shadow: c.shadow,
-		Only:   c.only,
+		Shadow: shadowActive,
+		Only:   c.only.values,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("plan resolution failed: %w", err)
@@ -169,7 +191,10 @@ func runPlan(ctx context.Context, args []string, stdout, stderr io.Writer) error
 
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	c := registerCommonFlags(fs, defaultMode)
+	c, err := registerCommonFlags(fs, defaultMode)
+	if err != nil {
+		return err
+	}
 	explain := fs.Bool("explain", false, "Explain discovered apps, effective watched inputs, and step decisions")
 	jsonOut := fs.Bool("json", false, "Output resolved plan as JSON")
 
@@ -199,9 +224,20 @@ func runPlan(ctx context.Context, args []string, stdout, stderr io.Writer) error
 func runExec(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	c := registerCommonFlags(fs, string(gitdiff.ModeLocal))
-	concurrency := fs.Int("concurrency", 0, "Maximum number of parallel steps (0 = auto)")
-	keepGoing := fs.Bool("keep-going", false, "Continue running independent steps after a failure")
+	c, err := registerCommonFlags(fs, string(gitdiff.ModeLocal))
+	if err != nil {
+		return err
+	}
+	defaultConcurrency, err := envInt("GONK_CONCURRENCY")
+	if err != nil {
+		return err
+	}
+	defaultKeepGoing, err := envBool("GONK_KEEP_GOING")
+	if err != nil {
+		return err
+	}
+	concurrency := fs.Int("concurrency", defaultConcurrency, "Maximum number of parallel steps, 0 = auto (env: GONK_CONCURRENCY)")
+	keepGoing := fs.Bool("keep-going", defaultKeepGoing, "Continue running independent steps after a failure (env: GONK_KEEP_GOING)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -245,17 +281,56 @@ func runExec(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	return runErr
 }
 
+type emitFlags struct {
+	format            string
+	pipelineOut       string
+	annotationOut     string
+	annotationOnly    bool
+	annotate          bool
+	annotationContext string
+	annotationStyle   string
+	shadowOut         string
+}
+
+func registerEmitFlags(fs *flag.FlagSet) (*emitFlags, error) {
+	annotationOnly, err := envBool("GONK_ANNOTATION_ONLY")
+	if err != nil {
+		return nil, err
+	}
+	annotate, err := envBool("GONK_ANNOTATE")
+	if err != nil {
+		return nil, err
+	}
+
+	e := &emitFlags{}
+	fs.StringVar(&e.format, "format", envString("GONK_FORMAT", string(emit.FormatYAML)), "Pipeline output format: yaml or json (env: GONK_FORMAT)")
+	fs.StringVar(&e.pipelineOut, "pipeline-out", envString("GONK_PIPELINE_OUT", ""), "Also write emitted pipeline to this file (env: GONK_PIPELINE_OUT)")
+	fs.StringVar(&e.annotationOut, "annotation-out", envString("GONK_ANNOTATION_OUT", ""), "Write Buildkite <details> Markdown annotation to this file (env: GONK_ANNOTATION_OUT)")
+	fs.BoolVar(&e.annotationOnly, "annotation-only", annotationOnly, "Write only the Buildkite <details> Markdown annotation to stdout (env: GONK_ANNOTATION_ONLY)")
+	fs.BoolVar(&e.annotate, "annotate", annotate, "Send <details> annotation directly to buildkite-agent annotate via stdin (env: GONK_ANNOTATE)")
+	fs.StringVar(&e.annotationContext, "annotation-context", envString("GONK_ANNOTATION_CONTEXT", "gonk-plan"), "Buildkite annotation --context value (env: GONK_ANNOTATION_CONTEXT)")
+	fs.StringVar(&e.annotationStyle, "annotation-style", envString("GONK_ANNOTATION_STYLE", "info"), "Buildkite annotation --style value (env: GONK_ANNOTATION_STYLE)")
+	fs.StringVar(&e.shadowOut, "shadow-out", envString("GONK_SHADOW_OUT", ""), "Write structured JSON shadow report to this file when shadow mode is active (env: GONK_SHADOW_OUT)")
+	return e, nil
+}
+
 func runEmit(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("emit", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	c := registerCommonFlags(fs, string(gitdiff.ModeCI))
-	format := fs.String("format", string(emit.FormatYAML), "Pipeline output format: yaml or json")
-	annotationOut := fs.String("annotation-out", "", "Write Buildkite <details> Markdown annotation to this file")
-	annotationOnly := fs.Bool("annotation-only", false, "Write only the Buildkite <details> Markdown annotation to stdout")
-	shadowOut := fs.String("shadow-out", "", "Write structured JSON shadow report to this file")
+	c, err := registerCommonFlags(fs, string(gitdiff.ModeCI))
+	if err != nil {
+		return err
+	}
+	e, err := registerEmitFlags(fs)
+	if err != nil {
+		return err
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if e.shadowOut != "" && !c.shadow.enabled() {
+		return fmt.Errorf("--shadow-out requires --shadow")
 	}
 
 	logger := c.logger(stderr)
@@ -265,33 +340,40 @@ func runEmit(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	}
 
 	annotation := emit.RenderAnnotation(plan)
-	if *annotationOut != "" {
-		if err := writeOutputFile(*annotationOut, []byte(annotation)); err != nil {
-			return fmt.Errorf("failed to write annotation file %q: %w", *annotationOut, err)
+	if e.annotationOut != "" {
+		if err := writeOutputFile(e.annotationOut, []byte(annotation)); err != nil {
+			return fmt.Errorf("failed to write annotation file %q: %w", e.annotationOut, err)
+		}
+	}
+	if e.annotate {
+		if err := annotateBuildkite(ctx, e.annotationStyle, e.annotationContext, annotation, stderr); err != nil {
+			return err
 		}
 	}
 
-	if *shadowOut != "" {
-		if plan.Shadow == nil {
-			return fmt.Errorf("--shadow-out requires --shadow")
-		}
+	if e.shadowOut != "" && plan.Shadow != nil {
 		data, err := json.MarshalIndent(plan.Shadow, "", "  ")
 		if err != nil {
 			return fmt.Errorf("failed to marshal shadow report: %w", err)
 		}
-		if err := writeOutputFile(*shadowOut, append(data, '\n')); err != nil {
-			return fmt.Errorf("failed to write shadow report %q: %w", *shadowOut, err)
+		if err := writeOutputFile(e.shadowOut, append(data, '\n')); err != nil {
+			return fmt.Errorf("failed to write shadow report %q: %w", e.shadowOut, err)
 		}
 	}
 
-	if *annotationOnly {
+	if e.annotationOnly {
 		_, err = io.WriteString(stdout, annotation)
 		return err
 	}
 
-	out, err := emit.Marshal(plan, emit.Format(*format))
+	out, err := emit.Marshal(plan, emit.Format(e.format))
 	if err != nil {
 		return err
+	}
+	if e.pipelineOut != "" {
+		if err := writeOutputFile(e.pipelineOut, out); err != nil {
+			return fmt.Errorf("failed to write pipeline file %q: %w", e.pipelineOut, err)
+		}
 	}
 	_, err = stdout.Write(out)
 	return err
@@ -306,18 +388,35 @@ func writeOutputFile(path string, data []byte) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
-type stringSliceFlag []string
+type stringSliceFlag struct {
+	values  []string
+	fromEnv bool
+}
 
 func (s *stringSliceFlag) String() string {
-	return strings.Join(*s, ",")
+	return strings.Join(s.values, ",")
+}
+
+func (s *stringSliceFlag) setEnvDefault(val string) {
+	s.values = nil
+	s.appendCSV(val)
+	s.fromEnv = true
 }
 
 func (s *stringSliceFlag) Set(val string) error {
+	if s.fromEnv {
+		s.values = nil
+		s.fromEnv = false
+	}
+	s.appendCSV(val)
+	return nil
+}
+
+func (s *stringSliceFlag) appendCSV(val string) {
 	for part := range strings.SplitSeq(val, ",") {
 		part = strings.TrimSpace(part)
 		if part != "" {
-			*s = append(*s, part)
+			s.values = append(s.values, part)
 		}
 	}
-	return nil
 }

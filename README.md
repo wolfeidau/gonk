@@ -142,47 +142,41 @@ gonk emit --all
 
 ### 4. Wire up Buildkite
 
-Add a bootstrap `.buildkite/pipeline.yml` to your repository:
+Add `.buildkite/pipeline.yml` to your repository (assuming `gonk` is installed on your agent):
 
 ```yaml
 steps:
   - label: ":pipeline: gonk emit"
     key: gonk-emit
-    artifact_paths:
-      - gonk-pipeline.yml
-      - gonk-annotation.md
-      - gonk-shadow.json
-    command: .buildkite/emit.sh
+    env:
+      GONK_FETCH_BASE: "true"
+      GONK_SHADOW: "default-branch"
+      GONK_ANNOTATE: "true"
+    command: gonk emit | buildkite-agent pipeline upload --no-interpolation
 ```
 
-Add an executable `.buildkite/emit.sh` (pin `GONK_VERSION` to a release tag, or skip the install block if `gonk` is preinstalled on your agent):
+If `gonk` is not preinstalled on your agent, install a pinned release right before piping:
 
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-GONK_VERSION="v0.1.0"
-if ! command -v gonk >/dev/null 2>&1; then
-  curl -fsSL https://raw.githubusercontent.com/wolfeidau/gonk/main/install.sh \
-    | sh -s -- --version "${GONK_VERSION}" --prefix "${PWD}/.gonk"
-  export PATH="${PWD}/.gonk/bin:${PATH}"
-fi
-
-args=(emit --fetch-base --annotation-out gonk-annotation.md)
-if [[ "${BUILDKITE_BRANCH:-}" == "${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-main}" ]] || [[ -n "${BUILDKITE_TAG:-}" ]]; then
-  args+=(--shadow --shadow-out gonk-shadow.json)
-fi
-
-gonk "${args[@]}" > gonk-pipeline.yml
-buildkite-agent annotate --style info --context gonk-plan < gonk-annotation.md
-buildkite-agent pipeline upload --no-interpolation gonk-pipeline.yml
+```yaml
+steps:
+  - label: ":pipeline: gonk emit"
+    key: gonk-emit
+    env:
+      GONK_FETCH_BASE: "true"
+      GONK_SHADOW: "default-branch"
+      GONK_ANNOTATE: "true"
+    command: |
+      curl -fsSL https://raw.githubusercontent.com/wolfeidau/gonk/main/install.sh | sh -s -- --version v0.1.0 --prefix "$$PWD/.gonk"
+      "$$PWD/.gonk/bin/gonk" emit | buildkite-agent pipeline upload --no-interpolation
 ```
+
+With `GONK_ANNOTATE: "true"`, `gonk emit` pipes the collapsible `<details>` annotation straight to `buildkite-agent annotate` over stdin (no temp file needed) while keeping stdout pure YAML for `buildkite-agent pipeline upload --no-interpolation`. Add `GONK_PIPELINE_OUT`, `GONK_ANNOTATION_OUT`, and `GONK_SHADOW_OUT` plus `artifact_paths` only if you want those files archived on the build.
 
 Always pass `--no-interpolation` to `buildkite-agent pipeline upload` so Buildkite does not evaluate `$VAR` expressions inside emitted commands before the step runs.
 
 ### 5. Roll out safely on GitHub and Buildkite
 
-- Start with shadow mode if you are migrating an existing pipeline: pass `--shadow --shadow-out gonk-shadow.json` on all builds so `gonk` runs the full pipeline while recording what selective skipping would have omitted. See [docs/shadow-mode-rollout.md](docs/shadow-mode-rollout.md) for the rollout checklist.
+- Start with shadow mode if you are migrating an existing pipeline: set `GONK_SHADOW: "true"` (plus `GONK_SHADOW_OUT: gonk-shadow.json` in `artifact_paths`) on all builds so `gonk` runs the full pipeline while recording what selective skipping would have omitted. Once verified, switch to `GONK_SHADOW: "default-branch"` so PRs skip selectively while `main` and tags keep collecting shadow telemetry. See [docs/shadow-mode-rollout.md](docs/shadow-mode-rollout.md) for the rollout checklist.
 - Configure GitHub branch protection to require the top-level Buildkite pipeline check (`publish_commit_status: true`, `publish_commit_status_per_step: false`) rather than individual step checks. When a PR matches no steps (such as a docs-only edit), `gonk` omits unmatched steps and emits a lightweight `gonk-noop` step so the pipeline passes cleanly.
 
 ## Why gonk
@@ -202,16 +196,21 @@ Always pass `--no-interpolation` to `buildkite-agent pipeline upload` so Buildki
 | `gonk emit` | Emit Buildkite pipeline YAML or JSON and a collapsible `<details>` annotation (`--format`, `--annotation-out`, `--annotation-only`, `--shadow-out`) |
 | `gonk version` | Print build version, commit, and timestamp |
 
-Common flags supported by `plan`, `run`, and `emit`:
+Common flags and environment variables (CLI flags override `GONK_*` env vars):
 
-- `--dir <path>`: repository root directory (default `.`)
-- `--base <ref>`: explicit Git base ref to diff against (for example `origin/main`)
-- `--mode local|ci`: working-tree diff (`local`, default for `plan` and `run`) vs committed-only diff (`ci`, default for `emit` and when `BUILDKITE=true`)
-- `--fetch-base`: fetch a missing base branch with an explicit refspec (recommended in CI)
-- `--all`: run all enabled steps regardless of Git diff
-- `--shadow`: run the full pipeline while recording the would-be change-filtered subset
-- `--only <keys>`: limit execution to specific app names or step keys (comma-separated or repeatable)
-- `--verbose`: enable debug logs on stderr (stdout stays clean for piping)
+- `--dir <path>` / `GONK_DIR`: repository root directory (default `.`)
+- `--base <ref>` / `GONK_BASE`: explicit Git base ref to diff against (for example `origin/main`)
+- `--mode local|ci` / `GONK_MODE`: working-tree diff (`local`, default for `plan` and `run`) vs committed-only diff (`ci`, default for `emit` and when `BUILDKITE=true`)
+- `--fetch-base` / `GONK_FETCH_BASE`: fetch a missing base branch with an explicit refspec (recommended in CI)
+- `--all` / `GONK_ALL`: run all enabled steps regardless of Git diff
+- `--shadow[=false|true|default-branch]` / `GONK_SHADOW`: run the full pipeline while recording the would-be change-filtered subset (`default-branch` activates on `BUILDKITE_PIPELINE_DEFAULT_BRANCH` and tags)
+- `--only <keys>` / `GONK_ONLY`: limit execution to specific app names or step keys (comma-separated or repeatable)
+- `--verbose` / `GONK_VERBOSE`: enable debug logs on stderr (stdout stays clean for piping)
+
+Additional `gonk emit` options:
+
+- `--annotate` / `GONK_ANNOTATE`: send the `<details>` annotation directly to `buildkite-agent annotate` via stdin (`--annotation-style` / `GONK_ANNOTATION_STYLE`, `--annotation-context` / `GONK_ANNOTATION_CONTEXT`)
+- `--pipeline-out` / `GONK_PIPELINE_OUT`, `--annotation-out` / `GONK_ANNOTATION_OUT`, `--shadow-out` / `GONK_SHADOW_OUT`: optional file outputs for Buildkite `artifact_paths`
 
 Run `gonk <command> --help` for the full flag list.
 
@@ -234,7 +233,7 @@ Supported `gonk.yaml` fields:
 
 ## Examples and developing gonk
 
-This repository dogfoods `gonk` on Buildkite ([.buildkite/pipeline.yml](.buildkite/pipeline.yml), [.buildkite/emit.sh](.buildkite/emit.sh), [gonk.yaml](gonk.yaml)) and includes runnable multi-ecosystem examples under `examples/`:
+This repository dogfoods `gonk` on Buildkite ([.buildkite/pipeline.yml](.buildkite/pipeline.yml), [gonk.yaml](gonk.yaml)) and includes runnable multi-ecosystem examples under `examples/`:
 
 - `examples/shared-go` + `examples/go-app` ([examples/go-app/gonk.yaml](examples/go-app/gonk.yaml)): local `replace` dependency traced by `go list -deps`, snapshot builds via [.goreleaser.yaml](examples/go-app/.goreleaser.yaml), and cross-language trigger `examples/api/**`.
 - `examples/terraform-app` ([examples/terraform-app/gonk.yaml](examples/terraform-app/gonk.yaml)): root stack sourcing [examples/terraform-app/modules/label/main.tf](examples/terraform-app/modules/label/main.tf), read-only defaults (`fmt`, `validate`, `tflint`), plus opt-in `plan` and gated `apply`.
@@ -246,7 +245,7 @@ To work on `gonk` itself, install the pinned toolchain with `mise` and run the v
 mise install
 go vet ./... && go test -race -count=1 ./...
 golangci-lint run ./...
-shellcheck install.sh .buildkite/emit.sh .buildkite/plugins/*/hooks/*
+shellcheck install.sh .buildkite/plugins/*/hooks/*
 go mod tidy -diff
 ```
 
