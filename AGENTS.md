@@ -20,16 +20,16 @@ golangci-lint run ./...
 go mod tidy -diff
 ```
 
-When a compiled `buildkite-agent` binary is available, verify Iteration 0 parity against the real agent:
+When a compiled `buildkite-agent` binary is available, verify upstream `buildkite/agent` parity against the real agent:
 
 ```sh
 BUILDKITE_AGENT_BIN=/path/to/buildkite-agent go test -v -count=1 ./internal/agentdiff
 ```
 
-Once local Buildkite plugin shell hooks are added in later iterations, also run:
+Also run `shellcheck` on repository shell scripts and local Buildkite plugin hooks:
 
 ```sh
-shellcheck .buildkite/plugins/*/hooks/*
+shellcheck install.sh .buildkite/emit.sh .buildkite/plugins/*/hooks/*
 ```
 
 ## Guiding principles
@@ -48,7 +48,7 @@ shellcheck .buildkite/plugins/*/hooks/*
 - Never silently skip steps when `merge-base(base, HEAD) == HEAD` (tags or rebuilds of non-tip `main` commits) or on default-branch/tag builds unless explicitly overridden.
 - Shadow mode must never alter the executed pipeline; it only computes and records the would-be filtered subset alongside the full run.
 - When omitting unmatched steps from emitted Buildkite YAML, always prune dangling `depends_on` references, drop empty `group` blocks, and emit a lightweight no-op step if zero steps remain so Buildkite never rejects an empty upload.
-- Keep `internal/agentdiff` faithful to upstream `buildkite/agent` (`347c4d1`) as the Iteration 0 baseline; implement `gonk`'s fixed behavior in `internal/gitdiff`.
+- Keep `internal/agentdiff` faithful to upstream `buildkite/agent` (`347c4d1`) as the baseline reference; implement `gonk`'s fixed behavior in `internal/gitdiff`.
 
 ## Code conventions
 

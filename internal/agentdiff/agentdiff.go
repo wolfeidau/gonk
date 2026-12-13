@@ -2,7 +2,7 @@
 // `if_changed` implementation from clicommand/pipeline_upload.go (commit
 // 347c4d17ec7a068c5961943cc876f1ca3a36cc67, MIT License, Copyright Buildkite).
 //
-// It exists for Iteration 0 empirical testing so we can evaluate buildkite/agent's
+// It exists for empirical baseline testing so we can evaluate buildkite/agent's
 // exact git-diff, ref-resolution, fetch, and glob-matching behavior across
 // reproducible git scenarios and cross-check it against the real buildkite-agent binary.
 package agentdiff
@@ -104,7 +104,7 @@ func (a *applicator) logf(format string, args ...any) {
 }
 
 func (a *applicator) git(args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(context.Background(), "git", args...) //nolint:gosec // Iteration 0 upstream baseline intentionally runs git with controlled args
+	cmd := exec.CommandContext(context.Background(), "git", args...) //nolint:gosec // upstream baseline intentionally runs git with controlled args
 	cmd.Dir = a.dir
 	return cmd.Output()
 }
@@ -229,7 +229,7 @@ func (a *applicator) gatherChangedPaths() ([]string, error) {
 			remote = "origin"
 			refspec = a.diffBase
 		}
-		cmd := exec.CommandContext(context.Background(), "git", "fetch", "--", remote, refspec) //nolint:gosec // Iteration 0 upstream baseline intentionally runs git fetch
+		cmd := exec.CommandContext(context.Background(), "git", "fetch", "--", remote, refspec) //nolint:gosec // upstream baseline intentionally runs git fetch
 		cmd.Dir = a.dir
 		if out, err := cmd.CombinedOutput(); err != nil {
 			a.fetchErr = fmt.Errorf("git fetch -- %s %s: %w (%s)", remote, refspec, err, strings.TrimSpace(string(out)))

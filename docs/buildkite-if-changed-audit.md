@@ -1,8 +1,8 @@
-# Iteration 0: `buildkite/agent` `if_changed` teardown
+# `buildkite/agent` `if_changed` audit
 
 Target audited: `github.com/buildkite/agent` v4 at commit `347c4d17ec7a068c5961943cc876f1ca3a36cc67` (`clicommand/pipeline_upload.go`, lines 350 to 368 and 823 to 1180).
 
-All 25 scenarios in `internal/agentdiff/scenarios_test.go` were executed against both our faithful Go extraction (`internal/agentdiff`) and a real compiled `buildkite-agent pipeline upload --dry-run --format json` binary. Every scenario achieved 100% behavioral parity (`parity_with_bin: true`). The raw machine-readable dataset is stored in `docs/iteration-0-dataset.json`.
+All 25 scenarios in `internal/agentdiff/scenarios_test.go` were executed against both our faithful Go extraction (`internal/agentdiff`) and a real compiled `buildkite-agent pipeline upload --dry-run --format json` binary. Every scenario achieved 100% behavioral parity (`parity_with_bin: true`). The raw machine-readable dataset is stored in [docs/buildkite-if-changed-dataset.json](buildkite-if-changed-dataset.json).
 
 ## Summary verdict
 
@@ -99,9 +99,9 @@ Build our own small, well-tested git-diff layer in `gonk` so we fix the silent-s
 
 (`go` in the table abbreviates the `go-root-and-nested` step.)
 
-## Recommended design for Iteration 1
+## How gonk addresses these findings
 
-1. Keep `internal/gitfixture` as our permanent regression harness, and build `gonk`'s own `internal/gitdiff` package passing every one of these 25 scenarios against the **ideal** column.
+1. `internal/gitfixture` serves as the permanent regression harness, and `internal/gitdiff` passes all 25 scenarios against the ideal column above.
 2. Core `gitdiff` rules:
    - Always pass `-c core.quotePath=false`, `--no-renames`, and `-z` to `git diff`.
    - Separate CI committed mode (`git diff --no-renames -z --name-only <mergeBase> HEAD`) from local mode (committed diff plus staged, unstaged, and untracked non-ignored files).

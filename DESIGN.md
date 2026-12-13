@@ -16,13 +16,13 @@
 - Timestamp (mtime) caching across ephemeral CI agents: skipping is driven by git diffs (and dependency graphs), never cached mtime stamp files.
 - Re-implementing Buildkite's pipeline parser or glob engine: reuse `github.com/buildkite/go-pipeline` and `drjosh.dev/zzglob`.
 
-## Lessons carried forward from Iteration 0
+## Lessons from auditing `buildkite/agent` `if_changed`
 
-Iteration 0 audited `buildkite/agent` v4 (`347c4d1`, `clicommand/pipeline_upload.go`) across 25 deterministic git scenarios with 100% parity against a compiled `buildkite-agent` binary. Full findings are in [iteration-0-if-changed-teardown.md](docs/iteration-0-if-changed-teardown.md) and [iteration-0-dataset.json](docs/iteration-0-dataset.json).
+Before building `internal/gitdiff`, we audited `buildkite/agent` v4 (`347c4d1`, `clicommand/pipeline_upload.go`) across 25 deterministic git scenarios with 100% parity against a compiled `buildkite-agent` binary. Full findings are in [docs/buildkite-if-changed-audit.md](docs/buildkite-if-changed-audit.md) and [docs/buildkite-if-changed-dataset.json](docs/buildkite-if-changed-dataset.json).
 
 Summary of architectural takeaways:
 - Reuse `github.com/buildkite/go-pipeline` (pipeline AST, YAML/JSON marshaling) and `drjosh.dev/zzglob` (globbing with `**/*.go` matching root files, brace expansion, dotfiles, and `include`/`exclude`).
-- Do not borrow `buildkite/agent`'s `computeGitDiff` or `gatherChangedPaths`. Build `gonk`'s own `internal/gitdiff` to fix all seven defects found in Iteration 0:
+- Do not borrow `buildkite/agent`'s `computeGitDiff` or `gatherChangedPaths`. Build `gonk`'s own `internal/gitdiff` to fix all seven defects found in the upstream audit:
   1. Tag or rebuild on a non-tip `main` commit (`merge-base(base, HEAD) == HEAD`) silently skipped every `if_changed` step.
   2. Cross-directory `git mv` dropped the deleted source path because `diff.renames=true` is the Git default.
   3. Multi-commit pushes to `main` checked only `git log --first-parent -1`, silently skipping earlier commits.
@@ -59,7 +59,7 @@ Each app (and optionally the repo root) may contain a small override manifest (f
 
 `gonk plan --explain` prints the resolved effective `Graph`, merged overrides, watched inputs, and run/omit reasons so convention behavior is always transparent.
 
-### 3. Git diff and matching (`internal/gitdiff`, `internal/affected`)
+### 3. Git diff and matching (`internal/gitdiff`, `internal/graph`)
 
 - Git invocation rules: always pass `-c core.quotePath=false`, `--no-renames`, and `-z` (NUL-delimited output).
 - CI mode (committed-only): compute merge-base against the resolved base ref and run `git diff -c core.quotePath=false --no-renames -z --name-only <mergeBase> HEAD`. If the base ref is missing and fetching is enabled, fetch with an explicit refspec (`git fetch --no-tags origin refs/heads/<base>:refs/remotes/origin/<base>`) so `--single-branch` clones work.
@@ -78,78 +78,59 @@ Each app (and optionally the repo root) may contain a small override manifest (f
   - Generates a Buildkite Markdown annotation containing a collapsible `<details><summary>` fold listing the mode (normal, fail-open, or shadow), base ref/SHA, changed files, selected steps, and omitted steps with reasons.
   - Note: GitHub branch protection should require the top-level Buildkite pipeline check rather than individual step statuses when steps are omitted.
 
-## Planned repository layout
+## Repository layout
 
 ```text
 gonk/
+├── .buildkite/               # CI pipeline, emit.sh, release pipeline, local cache plugins
+├── .goreleaser.yaml          # Static multi-arch release archives, SBOMs, split checksums
 ├── AGENTS.md
 ├── DESIGN.md
+├── LICENSE
 ├── README.md
 ├── go.mod
-├── cmd/gonk/                 # CLI entrypoint (plan, run, emit, shadow)
+├── gonk.yaml                 # Root overrides for gonk itself
+├── install.sh                # Verified release binary installer
+├── mise.toml / mise.lock     # Pinned root toolchain
+├── cmd/gonk/                 # CLI entrypoint (plan, run, emit, version)
 ├── internal/
-│   ├── agentdiff/            # Iteration 0 baseline extraction and parity tests
+│   ├── agentdiff/            # Upstream buildkite/agent baseline extraction and parity tests
 │   ├── gitfixture/           # Deterministic git repository fixture builder
 │   ├── gitdiff/              # Fixed git change detector (CI + local + shadow)
 │   ├── graph/                # Plain Graph IR, glob matching, pruning
 │   ├── discover/             # Go, Terraform, and Bun convention detectors
 │   ├── manifest/             # Per-app override manifest parser and merger
 │   ├── runner/               # Local DAG step executor
-│   └── emit/                 # Buildkite YAML + <details> annotation generator
+│   └── emit/                 # Buildkite YAML + <details> annotation generator + golden fixtures
 ├── examples/
-│   ├── go-app/               # Lean Go sample (lint, test, goreleaser build, mise.toml)
-│   ├── bun-app/              # Bun/TS sample (typecheck, test, build, mise.toml)
-│   └── terraform-app/        # Terraform sample (fmt, validate, plan/apply, mise.toml)
+│   ├── api/                  # Shared cross-language contract trigger fixture
+│   ├── shared-go/            # Shared Go library imported via local replace
+│   ├── go-app/               # Go sample (lint, test, goreleaser snapshot, mise.toml)
+│   ├── bun-app/              # Bun/TS workspace sample (typecheck, test, build, mise.toml)
+│   └── terraform-app/        # Terraform sample (fmt, validate, tflint, plan/apply, mise.toml)
 └── docs/
-    ├── iteration-0-if-changed-teardown.md
-    └── iteration-0-dataset.json
+    ├── buildkite-if-changed-audit.md
+    ├── buildkite-if-changed-dataset.json
+    └── shadow-mode-rollout.md
 ```
 
-## Phased execution plan
+## Delivery status
 
-### Iteration 0: `buildkite/agent` `if_changed` teardown (Complete)
+### Phase 1: Local-first runner, dynamic Buildkite emitter, and release pipeline (Complete)
 
-- Audited `buildkite/agent` v4 (`347c4d1`) and built the deterministic `internal/gitfixture` harness.
-- Verified 25 git scenarios and 10 `zzglob` cases with 100% parity against a real `buildkite-agent` binary.
-- Documented 7 defects and 4 caveats in [iteration-0-if-changed-teardown.md](docs/iteration-0-if-changed-teardown.md).
+- [x] Upstream `buildkite/agent` `if_changed` audit (`347c4d1`): built `internal/gitfixture`, verified 25 git scenarios and 10 `zzglob` cases with 100% parity against a compiled `buildkite-agent` binary, and documented 7 defects and 4 caveats in [docs/buildkite-if-changed-audit.md](docs/buildkite-if-changed-audit.md).
+- [x] Core diff engine, graph resolver, and CLI: built `internal/gitdiff` passing all 25 scenarios against ideal CI outcomes, `internal/graph` (`zzglob` matching, dependency pruning, no-op fallback, shadow-mode reporting), `internal/manifest` (`gonk.yaml` overrides), `internal/runner`, `internal/emit` (`<details>` debug annotation), and `cmd/gonk` (`plan`, `run`, `emit`, `version`) with real-binary CLI tests.
+- [x] Multi-ecosystem discovery and examples: implemented Go (`go list -deps` for local `replace`/`go.work`, `goreleaser` snapshot detection), Terraform (recursive HCL `module` `source` tracing, read-only defaults plus opt-in `plan`/`apply` with `concurrency: 1`), and Bun (`workspace:*` tracing and declared scripts) with runnable samples under `examples/`.
+- [x] Decentralized `mise` lockfiles and CI caching: added per-app `mise.toml`/`mise.lock` scoping with `MISE_LOCKED=1` checksum enforcement, `MISE_CEILING_PATHS`/`MISE_CONFIG_DIR` isolation, and isolated per-app Buildkite cache entries.
+- [x] Buildkite YAML fidelity and parity verification: added golden YAML/annotation/shadow fixtures under `internal/emit/testdata/`, canonical `matrix` and `secrets` emission, live `buildkite-agent pipeline upload --dry-run` parity tests, and `shellcheck` verification on scripts and plugin hooks.
+- [x] Documentation and release pipeline: shipped user-focused [README.md](README.md), [docs/shadow-mode-rollout.md](docs/shadow-mode-rollout.md), [install.sh](install.sh), `.goreleaser.yaml`, and tag-only Buildkite release pipeline (`release_build` -> `slsa_attest` -> `publish_release`) verified with `v0.1.0`.
 
-### Iteration 1: Core diff engine, Go app conventions, and lean CLI
+### Phase 2 (Planned): Private S3-backed release proxy
 
-- Build `internal/gitdiff` and verify it passes all 25 scenarios in `internal/gitfixture` against the ideal expected outcomes (fixing all Iteration 0 defects).
-- Build `internal/graph` (IR, `zzglob` matching, dependency pruning, no-op fallback, shadow-mode diff reporting).
-- Implement Go discovery (`lint`, `test`, `goreleaser` snapshot `build`) for a single target plus `gonk.yaml` overrides.
-- Ship `cmd/gonk` with `plan`, `run`, and `emit` (including `<details>` debug annotation generation), verified with real-binary CLI tests.
-
-### Iteration 2: Multi-ecosystem patterns (Go, Terraform, Bun)
-
-- Expand Go patterns: multi-package / shared internal package dependencies via `go list -deps`, `goreleaser` build configuration.
-- Add Terraform sample app and detector: `fmt`, `validate`, `tflint`, shared module dependency tracing (`module` `source` paths), opt-in `plan` and gated `apply` with `concurrency: 1` and `concurrency_group`.
-- Add Bun sample app and detector: `typecheck`, `test`, `build`, workspace links, and cross-language `add_inputs` examples.
-
-### Iteration 3: `mise` lockfile and tool-pin integration
-
-- Add per-app `mise.toml` and `mise.lock` with pinned tool versions and SHA256 checksums (no single forced central config).
-- Ensure `mise.toml` and `mise.lock` changes invalidate the owning app's steps automatically.
-- Wire CI bootstrap and caching for `mise` (`MISE_DATA_DIR`, shims on `PATH`, locked checksum enforcement).
-
-### Iteration 4: Buildkite YAML and plugin combinations
-
-- Generate complete Buildkite pipelines with real plugin combinations (local `mise-cache` and `go-cache` plugins, `go-test-annotate`, matrix builds, secrets, and shadow-mode artifacts).
-- Validate emitted YAML automatically through `github.com/buildkite/go-pipeline`, golden fixtures, and `buildkite-agent pipeline upload --dry-run` parity checks.
-- Run `shellcheck` against any local Buildkite plugin hooks included in the repo.
-
-### Iteration 5: Documentation and monorepo examples
-
-- Document local and CI workflows end to end with runnable examples in `examples/`.
-- Add shadow-mode rollout guidance showing how to collect and inspect skip datapoints on `main` before turning on skipping in production pipelines.
-
-### Phase 2 (Follow-up): Private S3-backed release proxy
-
-Scoped after Iterations 1 to 5 are proven:
-- Stateless AWS Lambda + API Gateway + private S3 bucket returning `302` redirects to short-lived (30 to 60 second) S3 presigned GET URLs (avoiding Lambda 6 MB and API Gateway 10 MB payload limits for large binaries like `go` and `bun`).
-- JWT authentication: Buildkite OIDC JWTs (`buildkite-agent oidc request-token`) in CI, and local developer OIDC JWTs on laptops, eliminating static S3 credentials on clients.
-- Emulate a custom-host release API compatible with `mise` / `aqua` backends (verifying `Authorization` header stripping on cross-host redirects) or serve a minimal custom HTTP endpoint.
-- Deploy the proxy itself using `examples/terraform-app` so the Terraform sample exercises real infrastructure.
+- [ ] Stateless AWS Lambda + API Gateway + private S3 bucket returning `302` redirects to short-lived (30 to 60 second) S3 presigned GET URLs (avoiding Lambda 6 MB and API Gateway 10 MB payload limits for large binaries like `go` and `bun`).
+- [ ] JWT authentication: Buildkite OIDC JWTs (`buildkite-agent oidc request-token`) in CI, and local developer OIDC JWTs on laptops, eliminating static S3 credentials on clients.
+- [ ] Emulate a custom-host release API compatible with `mise` / `aqua` backends (verifying `Authorization` header stripping on cross-host redirects) or serve a minimal custom HTTP endpoint.
+- [ ] Deploy the proxy itself using `examples/terraform-app` so the Terraform sample exercises real infrastructure.
 
 ## Open items deferred to later phases
 

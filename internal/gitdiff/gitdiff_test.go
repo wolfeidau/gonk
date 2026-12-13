@@ -96,9 +96,10 @@ func isolateGitEnv(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 }
 
-// TestIteration0Scenarios verifies all 25 git scenarios from Iteration 0 against
-// gonk's ideal CI outcomes (fixing every defect documented in iteration-0-if-changed-teardown.md).
-func TestIteration0Scenarios(t *testing.T) {
+// TestUpstreamAgentAuditScenarios verifies all 25 git scenarios from the upstream
+// buildkite/agent audit against gonk's ideal CI outcomes (fixing every defect
+// documented in docs/buildkite-if-changed-audit.md).
+func TestUpstreamAgentAuditScenarios(t *testing.T) {
 	isolateGitEnv(t)
 	allSteps := []string{"always", "app-a", "app-b", "docs", "go-root-and-nested"}
 

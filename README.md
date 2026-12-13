@@ -1,63 +1,116 @@
 # gonk
 
-`gonk` is a local-first build runner and dynamic Buildkite pipeline generator. One binary discovers build, lint, and test targets from repository conventions plus small per-app `gonk.yaml` overrides, detects changed files safely via Git, and runs the same task graph locally (`gonk run`) or on Buildkite (`gonk emit | buildkite-agent pipeline upload`).
+`gonk` is a local-first build runner and dynamic Buildkite pipeline generator for Go, Terraform, and Bun repositories.
 
-## Why gonk
-
-- Local and CI parity: `gonk plan`, `gonk run`, and `gonk emit` evaluate the exact same discovery, manifest merge, and git change-detection engine.
-- Safe skipping without silent misses: fixes all seven `buildkite/agent` `if_changed` defects documented in [docs/iteration-0-if-changed-teardown.md](docs/iteration-0-if-changed-teardown.md), including cross-directory `git mv` (`--no-renames`), non-ASCII filenames (`-c core.quotePath=false -z`), `--single-branch` base fetches (`+refs/heads/<base>:refs/remotes/origin/<base>`), explicit `HEAD` diffs in CI, and full runs on `main`, tags, and historical rebuilds (`merge-base == HEAD`).
-- Fail open on ambiguity: if git diff, base-ref resolution, fetch, or glob parsing fails, `gonk` runs all affected steps and records why.
-- Transparent decisions: every discovered app, traced dependency, watched glob, and run/omit decision is inspectable via `gonk plan --explain` and posted in a collapsible `<details>` Buildkite annotation.
-- Decentralized tool pins: each app can own its own `mise.toml` and `mise.lock` with SHA256 checksum enforcement and isolated Buildkite caches.
-
-## Quick start
-
-Install pinned tools with `mise` (each app under `examples/` also carries its own `mise.toml` and `mise.lock`):
+One binary discovers build, lint, and test targets from repository conventions plus small per-app `gonk.yaml` overrides, detects changed files safely via Git, and runs the same task graph locally (`gonk run`) or on Buildkite (`gonk emit`).
 
 ```sh
-mise install
+gonk plan --explain
+gonk run
+gonk emit --fetch-base | buildkite-agent pipeline upload --no-interpolation
 ```
 
-Inspect what `gonk` discovers and plans for your current changes:
+## Install
+
+Install a prebuilt release binary (macOS arm64/amd64, Linux amd64/arm64) with [install.sh](install.sh). The script verifies SHA-256 checksums, plus GitHub Release attestations when `gh` is available and keyless SLSA v1 provenance when `cosign` is available:
 
 ```sh
-go run ./cmd/gonk plan --explain
+curl -fsSL https://raw.githubusercontent.com/wolfeidau/gonk/main/install.sh | sh
 ```
 
-Run selected steps locally in `depends_on` order (CI-only metadata such as plugins, queues, secrets, and concurrency groups is ignored locally):
+Or install a tagged release with Go 1.27+:
 
 ```sh
-go run ./cmd/gonk run
-go run ./cmd/gonk run --only go-app --all
-go run ./cmd/gonk run --only terraform-app-fmt,terraform-app-validate --all
+go install github.com/wolfeidau/gonk/cmd/gonk@v0.1.0
 ```
 
-Emit Buildkite YAML and a collapsible `<details>` Markdown annotation:
+<details>
+<summary>Pin a release, build from source, or verify release assets manually</summary>
+
+Pin a specific version or install prefix:
 
 ```sh
-go run ./cmd/gonk emit --all
-go run ./cmd/gonk emit --shadow --annotation-only
+curl -fsSL https://raw.githubusercontent.com/wolfeidau/gonk/main/install.sh | sh -s -- --version v0.1.0 --prefix ~/.local
 ```
 
-## Convention discovery
+Build from source:
 
-`gonk` auto-enables only read-only, local-safe checks by default. Side-effecting steps (`terraform apply`, live e2e, publishing releases) require explicit opt-in in an app's `gonk.yaml`.
+```sh
+git clone https://github.com/wolfeidau/gonk.git
+cd gonk
+go build -o gonk ./cmd/gonk
+```
 
-| Ecosystem | Marker files | Dependency tracing | Default steps |
-| --- | --- | --- | --- |
-| Go | `go.mod` | `GOPROXY=off go list -e -deps` for local repo modules (`replace` / `go.work`) | `lint` (`golangci-lint` if `.golangci.{yml,yaml}` exists, else `go vet`), `test` (`go test -race -count=1 ./...`), `build` (`goreleaser release --snapshot --clean` if `.goreleaser.{yml,yaml}` exists, else `go build ./...`) |
-| Terraform | `*.tf` (excluding `modules/` directories as standalone stacks) | Recursive local HCL `module { source = "..." }` resolution | `fmt`, `validate`, `tflint` |
-| Bun | `package.json` with `bun.lock` or `bun.lockb` (including `workspaces`) | Transitive `workspace:*` package graph | `typecheck`, `test`, `build` (only for scripts declared in `package.json`) |
+Verify a downloaded release archive manually (each release publishes `.tar.gz`, `.sha256`, `.sbom.json`, and `.sigstore.json` signed by `https://buildkite.com/wolfeidauci/gonk-release`):
 
-### Per-app `gonk.yaml` overrides
+```sh
+# 1. Verify SHA-256 checksum (use shasum -a 256 on macOS)
+diff -u <(sha256sum gonk_linux_amd64.tar.gz | cut -d' ' -f1) gonk_linux_amd64.tar.gz.sha256
 
-Place a `gonk.yaml` in any app directory (or repo root for `global_inputs` / `global_excludes`) to layer overrides onto discovered steps:
+# 2. Verify immutable GitHub Release asset attestation
+gh release verify-asset v0.1.0 gonk_linux_amd64.tar.gz --repo wolfeidau/gonk
+
+# 3. Verify keyless SLSA v1 provenance via Sigstore/Cosign
+cosign verify-blob-attestation \
+  --bundle gonk_linux_amd64.tar.gz.sigstore.json \
+  --type slsaprovenance1 \
+  --certificate-oidc-issuer https://agent.buildkite.com \
+  --certificate-identity https://buildkite.com/wolfeidauci/gonk-release \
+  gonk_linux_amd64.tar.gz
+```
+
+</details>
+
+## Quickstart
+
+You can adopt `gonk` in an existing or brand-new repository without writing any configuration first.
+
+### 1. Preview what gonk discovers
+
+Run `gonk plan --explain` from the root of your repository:
+
+```sh
+gonk plan --explain
+```
+
+`gonk` scans for `go.mod`, `*.tf`, and `package.json` (with `bun.lock` or `bun.lockb`), traces local dependencies across modules and workspaces, and explains which steps match your current Git changes (committed branch diff plus staged, unstaged, and untracked files locally).
+
+To inspect every discovered target regardless of your current diff:
+
+```sh
+gonk plan --explain --all
+```
+
+### 2. Run checks locally
+
+Run only the steps affected by your current changes in `depends_on` order:
+
+```sh
+gonk run
+```
+
+Run everything, or target specific apps or step keys:
+
+```sh
+gonk run --all
+gonk run --only api,web --all
+gonk run --only api-test --all
+```
+
+CI-only step fields (`plugins`, `agents`, `secrets`, `concurrency`, `if`) are ignored during `gonk run`, so the same build, lint, and test commands run locally and in CI.
+
+### 3. Add `gonk.yaml` only where you need overrides
+
+Conventions enable only read-only, local-safe checks by default. Drop a `gonk.yaml` into an app directory when you want to add queues, plugins, secrets, cross-directory triggers, or opt-in steps like `terraform plan` and `apply`:
 
 ```yaml
 add_inputs:
-  - "examples/api/**"
+  - "proto/**"
 
 steps:
+  test:
+    agents:
+      queue: linux-small
   plan:
     command: "terraform init -backend=false -input=false && terraform plan -input=false -no-color"
     depends_on:
@@ -67,62 +120,142 @@ steps:
     depends_on:
       - plan
     concurrency: 1
-    concurrency_group: "terraform-app/apply"
-    if: 'build.branch == "main" && build.env("ENABLE_TERRAFORM_APPLY") == "true"'
+    concurrency_group: "infra/apply"
+    if: 'build.branch == "main"'
 ```
 
-Supported override features:
-- `disable: true`, `label`, `command`, `dir`, `env`, `depends_on` (short sibling names like `validate` resolve to `<app>-validate`), `always_run`, `inputs`, `add_inputs`, `exclude_inputs`.
+You can also place a `gonk.yaml` at the repository root to declare repository-wide `global_inputs` or `global_excludes` (or overrides for a root Go/Terraform/Bun project):
+
+```yaml
+global_inputs:
+  - ".buildkite/**"
+
+global_excludes:
+  - "**/*.md"
+```
+
+Preview the generated Buildkite pipeline locally before pushing:
+
+```sh
+gonk emit --all
+```
+
+### 4. Wire up Buildkite
+
+Add a bootstrap `.buildkite/pipeline.yml` to your repository:
+
+```yaml
+steps:
+  - label: ":pipeline: gonk emit"
+    key: gonk-emit
+    artifact_paths:
+      - gonk-pipeline.yml
+      - gonk-annotation.md
+      - gonk-shadow.json
+    command: .buildkite/emit.sh
+```
+
+Add an executable `.buildkite/emit.sh` (pin `GONK_VERSION` to a release tag, or skip the install block if `gonk` is preinstalled on your agent):
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+GONK_VERSION="v0.1.0"
+if ! command -v gonk >/dev/null 2>&1; then
+  curl -fsSL https://raw.githubusercontent.com/wolfeidau/gonk/main/install.sh \
+    | sh -s -- --version "${GONK_VERSION}" --prefix "${PWD}/.gonk"
+  export PATH="${PWD}/.gonk/bin:${PATH}"
+fi
+
+args=(emit --fetch-base --annotation-out gonk-annotation.md)
+if [[ "${BUILDKITE_BRANCH:-}" == "${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-main}" ]] || [[ -n "${BUILDKITE_TAG:-}" ]]; then
+  args+=(--shadow --shadow-out gonk-shadow.json)
+fi
+
+gonk "${args[@]}" > gonk-pipeline.yml
+buildkite-agent annotate --style info --context gonk-plan < gonk-annotation.md
+buildkite-agent pipeline upload --no-interpolation gonk-pipeline.yml
+```
+
+Always pass `--no-interpolation` to `buildkite-agent pipeline upload` so Buildkite does not evaluate `$VAR` expressions inside emitted commands before the step runs.
+
+### 5. Roll out safely on GitHub and Buildkite
+
+- Start with shadow mode if you are migrating an existing pipeline: pass `--shadow --shadow-out gonk-shadow.json` on all builds so `gonk` runs the full pipeline while recording what selective skipping would have omitted. See [docs/shadow-mode-rollout.md](docs/shadow-mode-rollout.md) for the rollout checklist.
+- Configure GitHub branch protection to require the top-level Buildkite pipeline check (`publish_commit_status: true`, `publish_commit_status_per_step: false`) rather than individual step checks. When a PR matches no steps (such as a docs-only edit), `gonk` omits unmatched steps and emits a lightweight `gonk-noop` step so the pipeline passes cleanly.
+
+## Why gonk
+
+- Local and CI parity: `gonk plan`, `gonk run`, and `gonk emit` evaluate the exact same discovery, manifest merge, and Git change-detection engine.
+- Safe skipping without silent misses: fixes all seven `buildkite/agent` `if_changed` defects documented in [docs/buildkite-if-changed-audit.md](docs/buildkite-if-changed-audit.md), including cross-directory `git mv` (`--no-renames`), non-ASCII filenames (`-c core.quotePath=false -z`), `--single-branch` base fetches (`+refs/heads/<base>:refs/remotes/origin/<base>`), explicit `HEAD` diffs in CI, and full runs on `main`, tags, and historical rebuilds (`merge-base == HEAD`).
+- Fail open on ambiguity: if Git diff, base-ref resolution, fetch, or glob parsing fails, `gonk` runs all affected steps and records why in the plan and CI annotation.
+- Inspectable decisions: every discovered app, traced dependency, watched glob, and run/omit decision is visible via `gonk plan --explain` and posted in a collapsible `<details>` Buildkite annotation.
+- Decentralized tool pins: each app can own its own `mise.toml`/`mise.lock` (or `aqua.yaml`/`aqua-checksums.json`) without invalidating unrelated apps.
+
+## Commands
+
+| Command | Description |
+| :--- | :--- |
+| `gonk plan` | Inspect discovered projects, changed files, and selected or omitted steps (`--explain`, `--json`) |
+| `gonk run` | Execute selected steps locally in `depends_on` order (`--concurrency`, `--keep-going`) |
+| `gonk emit` | Emit Buildkite pipeline YAML or JSON and a collapsible `<details>` annotation (`--format`, `--annotation-out`, `--annotation-only`, `--shadow-out`) |
+| `gonk version` | Print build version, commit, and timestamp |
+
+Common flags supported by `plan`, `run`, and `emit`:
+
+- `--dir <path>`: repository root directory (default `.`)
+- `--base <ref>`: explicit Git base ref to diff against (for example `origin/main`)
+- `--mode local|ci`: working-tree diff (`local`, default for `plan` and `run`) vs committed-only diff (`ci`, default for `emit` and when `BUILDKITE=true`)
+- `--fetch-base`: fetch a missing base branch with an explicit refspec (recommended in CI)
+- `--all`: run all enabled steps regardless of Git diff
+- `--shadow`: run the full pipeline while recording the would-be change-filtered subset
+- `--only <keys>`: limit execution to specific app names or step keys (comma-separated or repeatable)
+- `--verbose`: enable debug logs on stderr (stdout stays clean for piping)
+
+Run `gonk <command> --help` for the full flag list.
+
+## Convention discovery
+
+`gonk` auto-enables only read-only, local-safe checks by default. Side-effecting steps (`terraform apply`, live e2e, publishing releases) must be opted into via `gonk.yaml`.
+
+| Ecosystem | Marker files | Dependency tracing | Default steps |
+| :--- | :--- | :--- | :--- |
+| Go | `go.mod` | `GOPROXY=off go list -e -deps` for local repo modules (`replace` / `go.work`) | `lint` (`golangci-lint` if `.golangci.{yml,yaml}` exists, else `go vet`), `test` (`go test -race -count=1 ./...`), `build` (`goreleaser release --snapshot --clean` if `.goreleaser.{yml,yaml}` exists, else `go build ./...`) |
+| Terraform | `*.tf` (excluding `modules/` directories as standalone stacks) | Recursive local HCL `module { source = "..." }` resolution | `fmt`, `validate`, `tflint` |
+| Bun | `package.json` with `bun.lock` or `bun.lockb` (including `workspaces`) | Transitive `workspace:*` package graph | `typecheck`, `test`, `build` (only for scripts declared in `package.json`) |
+
+Supported `gonk.yaml` fields:
+
+- Step overrides: `disable: true`, `label`, `command`, `dir`, `env`, `depends_on` (short sibling names like `validate` resolve to `<app>-validate`), `always_run`, `inputs`, `add_inputs`, `exclude_inputs`.
 - CI metadata: `plugins`, `agents`, `matrix` (list or `setup`/`adjustments`), `secrets` (string list, `{key, environment_variable}` list, or `ENV_VAR: SECRET_KEY` mapping), `artifact_paths`, `retry`, `concurrency`, `concurrency_group`, `if`, `timeout_in_minutes`.
-- Custom steps: any key not matching a convention step creates a new step that automatically inherits the owning app's discovered inputs and traced dependencies unless `inputs` or `always_run: true` is set.
+- Custom steps: any key not matching a convention step creates a new step that inherits the owning app's discovered inputs and traced dependencies unless `inputs` or `always_run: true` is set.
+- Scoped toolchains: each app watches its own `mise.toml`/`mise.lock` (or `aqua.yaml`/`aqua-checksums.json`) first, falling back to its workspace root (for Bun) and then the repository root only if no local pin file exists.
 
-### Per-app `mise.toml` and `mise.lock`
+## Examples and developing gonk
 
-Each app resolves tool pins from its own directory first, falling back to its workspace root (for Bun) and finally the repository root only if no local `mise.toml` exists. Editing `examples/terraform-app/mise.lock` invalidates only `terraform-app`; editing root `mise.toml` does not trigger apps that pin their own toolchains.
+This repository dogfoods `gonk` on Buildkite ([.buildkite/pipeline.yml](.buildkite/pipeline.yml), [.buildkite/emit.sh](.buildkite/emit.sh), [gonk.yaml](gonk.yaml)) and includes runnable multi-ecosystem examples under `examples/`:
 
-## Monorepo examples
+- `examples/shared-go` + `examples/go-app` ([examples/go-app/gonk.yaml](examples/go-app/gonk.yaml)): local `replace` dependency traced by `go list -deps`, snapshot builds via [.goreleaser.yaml](examples/go-app/.goreleaser.yaml), and cross-language trigger `examples/api/**`.
+- `examples/terraform-app` ([examples/terraform-app/gonk.yaml](examples/terraform-app/gonk.yaml)): root stack sourcing [examples/terraform-app/modules/label/main.tf](examples/terraform-app/modules/label/main.tf), read-only defaults (`fmt`, `validate`, `tflint`), plus opt-in `plan` and gated `apply`.
+- `examples/bun-app` ([examples/bun-app/package.json](examples/bun-app/package.json)): Bun workspace linking `packages/shared` into `apps/web`, sharing the `examples/api/**` trigger with `examples/go-app`.
 
-This repository hosts six runnable targets exercising every supported pattern:
-
-- Root `gonk` ([gonk.yaml](gonk.yaml), [mise.toml](mise.toml)): Go CLI with `golangci-lint`, `shellcheck`, `go test -race -json`, and `wolfeidau/go-test-annotate`.
-- `examples/shared-go` + `examples/go-app` ([examples/go-app/gonk.yaml](examples/go-app/gonk.yaml)): Go app importing `examples/shared-go/greeting` via local `replace` (traced by `go list -deps`), snapshot releases via [.goreleaser.yaml](examples/go-app/.goreleaser.yaml), and cross-language trigger `examples/api/**`.
-- `examples/terraform-app` ([examples/terraform-app/gonk.yaml](examples/terraform-app/gonk.yaml)): Root stack sourcing reusable [examples/terraform-app/modules/label/main.tf](examples/terraform-app/modules/label/main.tf), read-only defaults (`fmt`, `validate`, `tflint`), plus opt-in `plan` and gated `apply` with `concurrency: 1`.
-- `examples/bun-app` ([examples/bun-app/package.json](examples/bun-app/package.json)): Bun workspace linking `packages/shared` into `apps/web` (`typecheck`, `test`, `build`), plus shared `examples/api/**` trigger matching `examples/go-app`.
-
-Try selective change detection locally:
+To work on `gonk` itself, install the pinned toolchain with `mise` and run the verification suite:
 
 ```sh
-# Confirm editing a Terraform module selects only terraform-app
-go run ./cmd/gonk plan --explain --all --only terraform-app
-
-# Run Go, Terraform, and Bun example steps locally
-go run ./cmd/gonk run --all --only shared-go,go-app,terraform-app-fmt,terraform-app-validate,terraform-app-tflint,terraform-app-plan,shared,web
-```
-
-## Buildkite CI setup
-
-This repo dogfoods `gonk` on Buildkite using four small pieces:
-
-1. [.buildkite/pipeline.yml](.buildkite/pipeline.yml): runs [.buildkite/emit.sh](.buildkite/emit.sh) with `mise-cache` and `go-cache`.
-2. [.buildkite/emit.sh](.buildkite/emit.sh): invokes `gonk emit --fetch-base --annotation-out gonk-annotation.md` (adding `--shadow --shadow-out gonk-shadow.json` on `main` and tags), posts the collapsible `<details>` annotation via `buildkite-agent annotate`, and uploads the generated pipeline with `buildkite-agent pipeline upload --no-interpolation`.
-3. [.buildkite/plugins/mise-cache](.buildkite/plugins/mise-cache/plugin.yml) and [.buildkite/plugins/go-cache](.buildkite/plugins/go-cache/plugin.yml): restore/save isolated per-app caches defined in [.buildkite/cache.yml](.buildkite/cache.yml), enforce `MISE_LOCKED=1` checksums, isolate from host/parent configs via `MISE_CONFIG_DIR` and `MISE_CEILING_PATHS`, and save caches only on `main`.
-4. GitHub branch protection: require the top-level Buildkite pipeline check (`publish_commit_status: true`, `publish_commit_status_per_step: false`) rather than individual step checks, because unmatched steps are omitted and docs-only PRs emit the single lightweight `gonk-noop` step.
-
-## Verification
-
-```sh
+mise install
 go vet ./... && go test -race -count=1 ./...
 golangci-lint run ./...
-shellcheck .buildkite/emit.sh .buildkite/plugins/*/hooks/*
+shellcheck install.sh .buildkite/emit.sh .buildkite/plugins/*/hooks/*
 go mod tidy -diff
 ```
 
-When `BUILDKITE_AGENT_BIN` is set (or automatically on Buildkite CI agents), `internal/emit` also verifies every golden YAML fixture in `internal/emit/testdata/` against `buildkite-agent pipeline upload --dry-run --no-interpolation --format json`, and `internal/agentdiff` verifies Iteration 0 parity across all 25 git scenarios.
+When `BUILDKITE_AGENT_BIN` is set (or automatically on Buildkite CI agents), `internal/emit` also validates every golden YAML fixture in `internal/emit/testdata/` against `buildkite-agent pipeline upload --dry-run --no-interpolation --format json`, and `internal/agentdiff` verifies upstream `buildkite/agent` parity across all 25 Git scenarios.
 
 ## Documentation
 
 - [DESIGN.md](DESIGN.md): architecture, invariants, and phased roadmap.
-- [docs/iteration-0-if-changed-teardown.md](docs/iteration-0-if-changed-teardown.md): empirical audit of `buildkite/agent` `if_changed` across 25 scenarios.
+- [docs/buildkite-if-changed-audit.md](docs/buildkite-if-changed-audit.md): empirical audit of `buildkite/agent` `if_changed` across 25 scenarios.
 - [docs/shadow-mode-rollout.md](docs/shadow-mode-rollout.md): step-by-step guide to measuring skip accuracy on `main` before enabling selective skipping in production pipelines.
 
 ## Built with AI
