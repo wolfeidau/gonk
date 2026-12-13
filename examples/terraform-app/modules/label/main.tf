@@ -6,6 +6,11 @@ variable "project" {
 variable "environment" {
   type        = string
   description = "Deployment environment name"
+
+  validation {
+    condition     = length(trimspace(var.environment)) > 0
+    error_message = "environment must not be blank."
+  }
 }
 
 locals {
