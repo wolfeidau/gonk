@@ -5,7 +5,9 @@ steps:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/shared-go
+          name: mise_shared_go
       - ./.buildkite/plugins/go-cache:
           name: go_lint
   test:
@@ -14,7 +16,9 @@ steps:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/shared-go
+          name: mise_shared_go
       - ./.buildkite/plugins/go-cache:
           name: go_test
   build:
@@ -23,6 +27,8 @@ steps:
         - exit_status: 75
           limit: 2
     plugins:
-      - ./.buildkite/plugins/mise-cache: ~
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/shared-go
+          name: mise_shared_go
       - ./.buildkite/plugins/go-cache:
           name: go_build

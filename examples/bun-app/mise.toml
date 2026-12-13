@@ -1,0 +1,6 @@
+[settings]
+experimental = true
+lockfile = true
+
+[tools]
+bun = "1.4.5"

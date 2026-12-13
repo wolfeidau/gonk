@@ -1,6 +1,12 @@
 name: Mise Cache
-description: Installs a pinned mise and the tools in mise.toml, cached with Buildkite Cache
+description: Installs a pinned mise and the locked tools in mise.toml, cached with Buildkite Cache
 author: https://github.com/wolfeidau
 configuration:
-  properties: {}
+  properties:
+    dir:
+      description: Subdirectory containing mise.toml and mise.lock (defaults to repository root)
+      type: string
+    name:
+      description: Cache entry name in .buildkite/cache.yml (defaults to mise)
+      type: string
   additionalProperties: false

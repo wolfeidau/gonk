@@ -56,7 +56,7 @@ func addTerraformStack(g *graph.Graph, absRoot string, allStacks []string, dir, 
 	stackAbsDir := repoAbsDir(absRoot, dir)
 	depMods := traceTerraformLocalModules(absRoot, dir)
 
-	baseInclude := terraformBaseIncludes(absRoot, dir, stackAbsDir, depMods)
+	baseInclude := terraformBaseIncludes(absRoot, dir, depMods)
 	baseExclude := terraformExcludes(allStacks, dir)
 
 	tflintInclude := slices.Clone(baseInclude)
@@ -87,13 +87,13 @@ func addTerraformStack(g *graph.Graph, absRoot string, allStacks []string, dir, 
 	logger.Debug("discovered terraform stack", "app", appName, "dir", dir, "modules", len(depMods))
 }
 
-func terraformBaseIncludes(absRoot, dir, stackAbsDir string, depMods []string) []string {
+func terraformBaseIncludes(absRoot, dir string, depMods []string) []string {
 	inc := []string{
 		prefixGlob(dir, "*.tf"),
 		prefixGlob(dir, "*.tf.json"),
 		prefixGlob(dir, ".terraform.lock.hcl"),
 	}
-	inc = appendUnique(inc, localToolInputs(dir, stackAbsDir)...)
+	inc = appendUnique(inc, appToolInputs(absRoot, dir, "")...)
 
 	for _, modDir := range depMods {
 		inc = appendUnique(inc,
