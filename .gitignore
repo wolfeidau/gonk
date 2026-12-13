@@ -1,4 +1,8 @@
 /bin/
 /dist/
 coverage.out
+tests.json
+gonk-pipeline.yml
+gonk-annotation.md
+gonk-shadow.json
 *.test
