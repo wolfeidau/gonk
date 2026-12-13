@@ -2,6 +2,7 @@ package discover_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -10,6 +11,7 @@ import (
 	"github.com/wolfeidau/gonk/internal/gitdiff"
 	"github.com/wolfeidau/gonk/internal/gitfixture"
 	"github.com/wolfeidau/gonk/internal/graph"
+	"github.com/wolfeidau/gonk/internal/manifest"
 )
 
 func TestDiscoverGoModuleWithGoreleaserAndGolangCI(t *testing.T) {
@@ -105,4 +107,243 @@ func TestDiscoverNestedGoModulesIsolateInputs(t *testing.T) {
 		require.Equal(t, "go-app", s.App)
 	}
 	require.Equal(t, "goreleaser release --snapshot --clean", plan.SelectedSteps[2].Command)
+}
+
+func TestDiscoverGoListDepsTracesSharedInternalPackages(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, "shared/go.mod", "module example.com/shared\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "shared/greet/greet.go", "package greet\n\nfunc Hello(name string) string { return \"hello \" + name }\n")
+
+	gitfixture.WriteFile(t, dir, "services/api/go.mod", `module example.com/api
+
+go 1.27
+
+require example.com/shared v0.0.0
+
+replace example.com/shared => ../../shared
+`)
+	gitfixture.WriteFile(t, dir, "services/api/main.go", `package main
+
+import (
+	"fmt"
+	"example.com/shared/greet"
+)
+
+func main() {
+	fmt.Println(greet.Hello("gonk"))
+}
+`)
+
+	gitfixture.WriteFile(t, dir, "services/unrelated/go.mod", "module example.com/unrelated\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "services/unrelated/main.go", "package main\nfunc main() {}\n")
+
+	g, err := discover.Discover(context.Background(), dir, nil)
+	require.NoError(t, err)
+
+	apiApp := findApp(t, g, "api")
+	require.Equal(t, []string{"shared/greet"}, apiApp.Dependencies)
+
+	// Changing shared/greet/greet.go must trigger both shared and api, but NOT unrelated.
+	plan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"shared/greet/greet.go"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+
+	apps := selectedApps(plan)
+	require.Equal(t, []string{"api", "shared"}, apps)
+}
+
+func TestDiscoverTerraformStacksModulesAndOptInApply(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, "infra/modules/label/main.tf", `
+variable "name" { type = string }
+output "id" { value = "gonk-${var.name}" }
+`)
+	gitfixture.WriteFile(t, dir, "infra/modules/service/main.tf", `
+# module "commented_out" {
+#   source = "../nonexistent"
+# }
+module "label" {
+  source = "../label"
+  name   = "svc"
+}
+/*
+module "block_comment" {
+  source = "../ignored"
+}
+*/
+output "id" { value = module.label.id }
+`)
+	gitfixture.WriteFile(t, dir, "infra/stacks/prod/main.tf", `
+module "svc" {
+  source = "../../modules/service"
+}
+module "remote_mod" {
+  source = "terraform-aws-modules/vpc/aws"
+}
+`)
+	gitfixture.WriteFile(t, dir, "infra/stacks/prod/.tflint.hcl", "config {}\n")
+	gitfixture.WriteFile(t, dir, "infra/stacks/prod/gonk.yaml", `
+steps:
+  plan:
+    command: "terraform init -backend=false && terraform plan -input=false"
+    depends_on:
+      - validate
+  apply:
+    command: "terraform apply -auto-approve"
+    depends_on:
+      - plan
+    concurrency: 1
+    concurrency_group: "prod/apply"
+    if: 'build.branch == "main"'
+`)
+	gitfixture.WriteFile(t, dir, "infra/stacks/staging/main.tf", `
+output "env" { value = "staging" }
+`)
+
+	g, err := discover.Discover(context.Background(), dir, nil)
+	require.NoError(t, err)
+
+	// Only root stacks are discovered as apps; modules/ directories are excluded from standalone apps.
+	require.Len(t, g.Apps, 2)
+	prodApp := findApp(t, g, "prod")
+	require.Equal(t, "terraform", prodApp.Kind)
+	require.Equal(t, []string{"infra/modules/label", "infra/modules/service"}, prodApp.Dependencies)
+
+	// Default convention steps are strictly read-only: fmt, validate, tflint.
+	var prodSteps []string
+	for _, s := range g.Steps {
+		if s.App == "prod" {
+			prodSteps = append(prodSteps, s.Key)
+		}
+	}
+	require.Equal(t, []string{"prod-fmt", "prod-validate", "prod-tflint"}, prodSteps)
+
+	// Apply manifest overrides to opt in to plan and gated apply.
+	require.NoError(t, manifest.Apply(context.Background(), dir, g, nil))
+
+	// Transitive module edit (infra/modules/label/main.tf) triggers prod (including plan/apply), not staging.
+	plan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"infra/modules/label/main.tf"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"prod"}, selectedApps(plan))
+
+	var applyStep *graph.Step
+	for _, s := range plan.SelectedSteps {
+		if s.Key == "prod-apply" {
+			applyStep = s
+		}
+	}
+	require.NotNil(t, applyStep)
+	require.Equal(t, []string{"prod-plan"}, applyStep.DependsOn)
+	require.NotNil(t, applyStep.CI)
+	require.Equal(t, 1, applyStep.CI.Concurrency)
+	require.Equal(t, "prod/apply", applyStep.CI.ConcurrencyGroup)
+	require.Equal(t, `build.branch == "main"`, applyStep.CI.If)
+}
+
+func TestDiscoverBunWorkspaceAndCrossLanguageInputs(t *testing.T) {
+	dir := t.TempDir()
+
+	// Non-Bun npm package (no bun.lock) should be ignored.
+	gitfixture.WriteFile(t, dir, "legacy-node/package.json", `{"name":"legacy","scripts":{"test":"echo legacy"}}`)
+
+	// Bun workspace with packages/core -> packages/ui -> apps/web.
+	gitfixture.WriteFile(t, dir, "frontend/package.json", `{
+  "name": "frontend-workspace",
+  "private": true,
+  "workspaces": ["packages/*", "apps/*"]
+}`)
+	gitfixture.WriteFile(t, dir, "frontend/bun.lock", "{}\n")
+	gitfixture.WriteFile(t, dir, "frontend/packages/core/package.json", `{
+  "name": "@demo/core",
+  "scripts": { "test": "bun test" }
+}`)
+	gitfixture.WriteFile(t, dir, "frontend/packages/core/index.ts", "export const version = '1';\n")
+	gitfixture.WriteFile(t, dir, "frontend/packages/ui/package.json", `{
+  "name": "@demo/ui",
+  "dependencies": { "@demo/core": "workspace:*" },
+  "scripts": { "typecheck": "bun run tsc", "test": "bun test" }
+}`)
+	gitfixture.WriteFile(t, dir, "frontend/apps/web/package.json", `{
+  "name": "@demo/web",
+  "dependencies": { "@demo/ui": "workspace:*" },
+  "scripts": { "typecheck": "bun run tsc", "test": "bun test", "build": "bun build src/index.ts" }
+}`)
+	gitfixture.WriteFile(t, dir, "frontend/apps/web/gonk.yaml", "add_inputs:\n  - api/**\n")
+
+	// Go backend also watching shared api/** contract.
+	gitfixture.WriteFile(t, dir, "backend/go.mod", "module example.com/backend\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "backend/main.go", "package main\nfunc main() {}\n")
+	gitfixture.WriteFile(t, dir, "backend/gonk.yaml", "add_inputs:\n  - api/**\n")
+
+	g, err := discover.Discover(context.Background(), dir, nil)
+	require.NoError(t, err)
+	require.NoError(t, manifest.Apply(context.Background(), dir, g, nil))
+
+	// Legacy npm package ignored; workspace root with no scripts ignored; 3 Bun members + 1 Go app discovered.
+	webApp := findApp(t, g, "web")
+	require.Equal(t, "bun", webApp.Kind)
+	require.Equal(t, []string{"frontend/packages/core", "frontend/packages/ui"}, webApp.Dependencies)
+
+	// Verify only declared scripts become steps (core has test only; web has typecheck, test, build).
+	var coreSteps, webSteps []string
+	for _, s := range g.Steps {
+		switch s.App {
+		case "core":
+			coreSteps = append(coreSteps, s.Key)
+		case "web":
+			webSteps = append(webSteps, s.Key)
+		}
+	}
+	require.Equal(t, []string{"core-test"}, coreSteps)
+	require.Equal(t, []string{"web-typecheck", "web-test", "web-build"}, webSteps)
+
+	// Editing packages/core/index.ts triggers core, ui, and web transitively.
+	corePlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"frontend/packages/core/index.ts"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"core", "ui", "web"}, selectedApps(corePlan))
+
+	// Editing shared api/schema.yaml triggers both Go backend and Bun web app!
+	apiPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"api/schema.yaml"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"backend", "web"}, selectedApps(apiPlan))
+}
+
+func findApp(t *testing.T, g *graph.Graph, name string) *graph.App {
+	t.Helper()
+	for _, a := range g.Apps {
+		if a.Name == name {
+			return a
+		}
+	}
+	t.Fatalf("app %q not found in %+v", name, g.Apps)
+	return nil
+}
+
+func selectedApps(plan *graph.Plan) []string {
+	seen := make(map[string]struct{})
+	var apps []string
+	for _, s := range plan.SelectedSteps {
+		if _, ok := seen[s.App]; ok {
+			continue
+		}
+		seen[s.App] = struct{}{}
+		apps = append(apps, s.App)
+	}
+	slices.Sort(apps)
+	return apps
 }

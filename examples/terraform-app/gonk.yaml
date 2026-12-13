@@ -1,0 +1,45 @@
+steps:
+  fmt:
+    retry:
+      automatic:
+        - exit_status: 75
+          limit: 2
+    plugins:
+      - ./.buildkite/plugins/mise-cache: ~
+  validate:
+    retry:
+      automatic:
+        - exit_status: 75
+          limit: 2
+    plugins:
+      - ./.buildkite/plugins/mise-cache: ~
+  tflint:
+    retry:
+      automatic:
+        - exit_status: 75
+          limit: 2
+    plugins:
+      - ./.buildkite/plugins/mise-cache: ~
+  plan:
+    command: "terraform init -backend=false -input=false && terraform plan -input=false -no-color"
+    depends_on:
+      - validate
+    retry:
+      automatic:
+        - exit_status: 75
+          limit: 2
+    plugins:
+      - ./.buildkite/plugins/mise-cache: ~
+  apply:
+    command: "terraform init -backend=false -input=false && terraform apply -auto-approve -input=false -no-color"
+    depends_on:
+      - plan
+    concurrency: 1
+    concurrency_group: "terraform-app/apply"
+    if: 'build.branch == "main" && build.env("ENABLE_TERRAFORM_APPLY") == "true"'
+    retry:
+      automatic:
+        - exit_status: 75
+          limit: 2
+    plugins:
+      - ./.buildkite/plugins/mise-cache: ~

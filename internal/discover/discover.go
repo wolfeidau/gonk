@@ -1,13 +1,11 @@
 package discover
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,20 +15,21 @@ import (
 
 var skippedDirs = map[string]struct{}{
 	".git":         {},
+	".terraform":   {},
 	"vendor":       {},
 	"node_modules": {},
 	"dist":         {},
 	"testdata":     {},
 }
 
-type rootContext struct {
+type repoScan struct {
 	absRoot         string
-	hasRootGolangCI bool
-	hasRootGoWork   bool
-	allGoModDirs    []string
+	goModDirs       []string
+	terraformDirs   []string
+	packageJSONDirs []string
 }
 
-// Discover scans rootDir for supported project conventions (Go modules in Iteration 1)
+// Discover scans rootDir for supported project conventions (Go, Terraform, and Bun)
 // and returns a plain Graph of apps, groups, steps, and watched input globs.
 func Discover(ctx context.Context, rootDir string, logger *slog.Logger) (*graph.Graph, error) {
 	if logger == nil {
@@ -40,8 +39,11 @@ func Discover(ctx context.Context, rootDir string, logger *slog.Logger) (*graph.
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve root dir %q: %w", rootDir, err)
 	}
+	if resolved, symErr := filepath.EvalSymlinks(absRoot); symErr == nil {
+		absRoot = resolved
+	}
 
-	goModDirs, err := findGoModDirs(ctx, absRoot)
+	scan, err := scanRepo(ctx, absRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -51,23 +53,18 @@ func Discover(ctx context.Context, rootDir string, logger *slog.Logger) (*graph.
 		GlobalInputs: discoverGlobalInputs(absRoot),
 	}
 
-	rc := rootContext{
-		absRoot:         absRoot,
-		hasRootGolangCI: hasGolangCIConfig(absRoot),
-		hasRootGoWork:   fileExists(filepath.Join(absRoot, "go.work")),
-		allGoModDirs:    goModDirs,
-	}
-
-	appNames := assignAppNames(absRoot, goModDirs)
-	for i, dir := range goModDirs {
-		addGoModule(g, rc, dir, appNames[i], logger)
-	}
+	usedNames := make(map[string]struct{})
+	discoverGo(ctx, g, scan, usedNames, logger)
+	discoverTerraform(g, scan, usedNames, logger)
+	discoverBun(g, scan, usedNames, logger)
 
 	return g, nil
 }
 
-func findGoModDirs(ctx context.Context, absRoot string) ([]string, error) {
-	var goModDirs []string
+func scanRepo(ctx context.Context, absRoot string) (*repoScan, error) {
+	scan := &repoScan{absRoot: absRoot}
+	tfSeen := make(map[string]struct{})
+
 	err := filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -81,21 +78,37 @@ func findGoModDirs(ctx context.Context, absRoot string) ([]string, error) {
 			}
 			return nil
 		}
-		if d.Name() == "go.mod" {
-			rel, relErr := filepath.Rel(absRoot, filepath.Dir(p))
-			if relErr != nil {
-				return relErr
-			}
-			goModDirs = append(goModDirs, filepath.ToSlash(rel))
-		}
-		return nil
+		return recordMarkerFile(absRoot, p, d.Name(), scan, tfSeen)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan repository %q: %w", absRoot, err)
 	}
 
-	slices.SortFunc(goModDirs, compareRepoDirs)
-	return goModDirs, nil
+	slices.SortFunc(scan.goModDirs, compareRepoDirs)
+	slices.SortFunc(scan.terraformDirs, compareRepoDirs)
+	slices.SortFunc(scan.packageJSONDirs, compareRepoDirs)
+	return scan, nil
+}
+
+func recordMarkerFile(absRoot, fullPath, name string, scan *repoScan, tfSeen map[string]struct{}) error {
+	rel, err := filepath.Rel(absRoot, filepath.Dir(fullPath))
+	if err != nil {
+		return err
+	}
+	dir := filepath.ToSlash(rel)
+
+	switch {
+	case name == "go.mod":
+		scan.goModDirs = append(scan.goModDirs, dir)
+	case name == "package.json":
+		scan.packageJSONDirs = append(scan.packageJSONDirs, dir)
+	case strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json"):
+		if _, ok := tfSeen[dir]; !ok {
+			tfSeen[dir] = struct{}{}
+			scan.terraformDirs = append(scan.terraformDirs, dir)
+		}
+	}
+	return nil
 }
 
 func shouldSkipDir(name string) bool {
@@ -129,163 +142,43 @@ func discoverGlobalInputs(absRoot string) []string {
 	return inputs
 }
 
-func assignAppNames(absRoot string, dirs []string) []string {
-	rawNames := make([]string, len(dirs))
-	counts := make(map[string]int, len(dirs))
-	for i, dir := range dirs {
-		name := deriveGoAppName(absRoot, dir)
-		rawNames[i] = name
-		counts[name]++
+func reserveUniqueName(baseName, relDir, kind string, used map[string]struct{}) string {
+	candidate := sanitizeKey(baseName)
+	if _, exists := used[candidate]; !exists {
+		used[candidate] = struct{}{}
+		return candidate
 	}
-	for i, dir := range dirs {
-		if counts[rawNames[i]] > 1 && dir != "." {
-			rawNames[i] = sanitizeKey(strings.ReplaceAll(dir, "/", "-"))
-		}
-	}
-	return rawNames
-}
-
-func addGoModule(g *graph.Graph, rc rootContext, dir, appName string, logger *slog.Logger) {
-	modAbsDir := rc.absRoot
-	if dir != "." {
-		modAbsDir = filepath.Join(rc.absRoot, filepath.FromSlash(dir))
-	}
-
-	hasLocalGolangCI := hasGolangCIConfig(modAbsDir)
-	hasGoreleaser := fileExists(filepath.Join(modAbsDir, ".goreleaser.yaml")) ||
-		fileExists(filepath.Join(modAbsDir, ".goreleaser.yml"))
-
-	baseInclude := goModuleBaseIncludes(rc, dir, modAbsDir)
-	baseExclude := goModuleExcludes(rc.allGoModDirs, dir)
-
-	lintCmd, lintInclude := goLintConfig(dir, baseInclude, hasLocalGolangCI, rc.hasRootGolangCI)
-	buildCmd, buildInclude := goBuildConfig(dir, baseInclude, hasGoreleaser)
-
-	g.Apps = append(g.Apps, &graph.App{
-		Name:   appName,
-		Dir:    dir,
-		Kind:   "go",
-		Source: "discovered",
-	})
-	g.Groups = append(g.Groups, &graph.Group{
-		Key:   appName,
-		Label: appName,
-	})
-	g.Steps = append(g.Steps,
-		newGoStep(appName, "lint", dir, lintCmd, lintInclude, baseExclude),
-		newGoStep(appName, "test", dir, "go test -race -count=1 ./...", slices.Clone(baseInclude), baseExclude),
-		newGoStep(appName, "build", dir, buildCmd, buildInclude, baseExclude),
-	)
-
-	logger.Debug("discovered go module", "app", appName, "dir", dir, "goreleaser", hasGoreleaser, "golangci", hasLocalGolangCI || rc.hasRootGolangCI)
-}
-
-func goModuleBaseIncludes(rc rootContext, dir, modAbsDir string) []string {
-	inc := []string{
-		prefixGlob(dir, "**/*.go"),
-		prefixGlob(dir, "go.{mod,sum}"),
-	}
-	if rc.hasRootGoWork {
-		inc = append(inc, "go.work", "go.work.sum")
-	}
-	if dir != "." {
-		if fileExists(filepath.Join(modAbsDir, "mise.toml")) || fileExists(filepath.Join(modAbsDir, "mise.lock")) {
-			inc = append(inc, prefixGlob(dir, "mise.toml"), prefixGlob(dir, "mise.lock"))
-		}
-		if fileExists(filepath.Join(modAbsDir, "aqua.yaml")) || fileExists(filepath.Join(modAbsDir, "aqua-checksums.json")) {
-			inc = append(inc, prefixGlob(dir, "aqua.yaml"), prefixGlob(dir, "aqua-checksums.json"))
-		}
-	}
-	return inc
-}
-
-func goModuleExcludes(allDirs []string, dir string) []string {
-	exc := []string{prefixGlob(dir, "**/*.md")}
-	// Exclude nested Go modules from a parent module's recursive glob so
-	// edits in examples/go-app do not trigger the root module.
-	for _, other := range allDirs {
-		if other == dir {
-			continue
-		}
-		if dir == "." || strings.HasPrefix(other, dir+"/") {
-			exc = append(exc, other+"/**")
-		}
-	}
-	return exc
-}
-
-func goLintConfig(dir string, baseInclude []string, hasLocal, hasRoot bool) (string, []string) {
-	inc := slices.Clone(baseInclude)
-	if !hasLocal && !hasRoot {
-		return "go vet ./...", inc
-	}
-	if hasLocal {
-		inc = append(inc, prefixGlob(dir, ".golangci.{yml,yaml}"))
-	}
-	if hasRoot && dir != "." {
-		inc = append(inc, ".golangci.{yml,yaml}")
-	}
-	return "golangci-lint run ./...", inc
-}
-
-func goBuildConfig(dir string, baseInclude []string, hasGoreleaser bool) (string, []string) {
-	inc := slices.Clone(baseInclude)
-	if !hasGoreleaser {
-		return "go build ./...", inc
-	}
-	inc = append(inc, prefixGlob(dir, ".goreleaser.{yml,yaml}"))
-	return "goreleaser release --snapshot --clean", inc
-}
-
-func newGoStep(appName, action, dir, command string, include, exclude []string) *graph.Step {
-	return &graph.Step{
-		Key:     appName + "-" + action,
-		Label:   appName + ": " + action,
-		App:     appName,
-		Group:   appName,
-		Dir:     dir,
-		Command: command,
-		Inputs: graph.Inputs{
-			Include: include,
-			Exclude: slices.Clone(exclude),
-		},
-		Source: "convention",
-	}
-}
-
-func hasGolangCIConfig(dir string) bool {
-	return fileExists(filepath.Join(dir, ".golangci.yml")) ||
-		fileExists(filepath.Join(dir, ".golangci.yaml"))
-}
-
-func deriveGoAppName(absRoot, relDir string) string {
 	if relDir != "." {
-		return sanitizeKey(path.Base(relDir))
-	}
-	if modPath := parseGoModPath(filepath.Join(absRoot, "go.mod")); modPath != "" {
-		return sanitizeKey(path.Base(modPath))
-	}
-	return sanitizeKey(filepath.Base(absRoot))
-}
-
-func parseGoModPath(goModFile string) string {
-	f, err := os.Open(goModFile) //nolint:gosec // goModFile is discovered inside the scanned repository root
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = f.Close() }()
-
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if after, ok := strings.CutPrefix(line, "module "); ok {
-			fields := strings.Fields(after)
-			if len(fields) > 0 {
-				return strings.Trim(fields[0], `"`)
-			}
+		candidate = sanitizeKey(strings.ReplaceAll(relDir, "/", "-"))
+		if _, exists := used[candidate]; !exists {
+			used[candidate] = struct{}{}
+			return candidate
 		}
 	}
-	return ""
+	candidate = sanitizeKey(candidate + "-" + kind)
+	used[candidate] = struct{}{}
+	return candidate
+}
+
+func localToolInputs(dir, absDir string) []string {
+	if dir == "." {
+		return nil
+	}
+	var inputs []string
+	if fileExists(filepath.Join(absDir, "mise.toml")) || fileExists(filepath.Join(absDir, "mise.lock")) {
+		inputs = append(inputs, prefixGlob(dir, "mise.toml"), prefixGlob(dir, "mise.lock"))
+	}
+	if fileExists(filepath.Join(absDir, "aqua.yaml")) || fileExists(filepath.Join(absDir, "aqua-checksums.json")) {
+		inputs = append(inputs, prefixGlob(dir, "aqua.yaml"), prefixGlob(dir, "aqua-checksums.json"))
+	}
+	return inputs
+}
+
+func repoAbsDir(absRoot, relDir string) string {
+	if relDir == "" || relDir == "." {
+		return absRoot
+	}
+	return filepath.Join(absRoot, filepath.FromSlash(relDir))
 }
 
 func prefixGlob(dir, pattern string) string {
@@ -310,6 +203,24 @@ func sanitizeKey(s string) string {
 		return "app"
 	}
 	return out
+}
+
+func appendUnique(dst []string, items ...string) []string {
+	seen := make(map[string]struct{}, len(dst))
+	for _, x := range dst {
+		seen[x] = struct{}{}
+	}
+	for _, x := range items {
+		if x == "" {
+			continue
+		}
+		if _, ok := seen[x]; ok {
+			continue
+		}
+		seen[x] = struct{}{}
+		dst = append(dst, x)
+	}
+	return dst
 }
 
 func fileExists(p string) bool {

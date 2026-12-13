@@ -1,0 +1,28 @@
+add_inputs:
+  - "examples/api/**"
+
+steps:
+  typecheck:
+    command: "bun install --frozen-lockfile && bun run typecheck"
+    retry:
+      automatic:
+        - exit_status: 75
+          limit: 2
+    plugins:
+      - ./.buildkite/plugins/mise-cache: ~
+  test:
+    command: "bun install --frozen-lockfile && bun run test"
+    retry:
+      automatic:
+        - exit_status: 75
+          limit: 2
+    plugins:
+      - ./.buildkite/plugins/mise-cache: ~
+  build:
+    command: "bun install --frozen-lockfile && bun run build"
+    retry:
+      automatic:
+        - exit_status: 75
+          limit: 2
+    plugins:
+      - ./.buildkite/plugins/mise-cache: ~

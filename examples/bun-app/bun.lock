@@ -1,0 +1,25 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "gonk-bun-example",
+    },
+    "apps/web": {
+      "name": "@gonk-example/web",
+      "version": "0.1.0",
+      "dependencies": {
+        "@gonk-example/shared": "workspace:*",
+      },
+    },
+    "packages/shared": {
+      "name": "@gonk-example/shared",
+      "version": "0.1.0",
+    },
+  },
+  "packages": {
+    "@gonk-example/shared": ["@gonk-example/shared@workspace:packages/shared"],
+
+    "@gonk-example/web": ["@gonk-example/web@workspace:apps/web"],
+  }
+}

@@ -1,0 +1,11 @@
+openapi: 3.1.0
+info:
+  title: gonk-example-api
+  version: 0.1.0
+paths:
+  /greet:
+    get:
+      summary: Return a greeting message
+      responses:
+        "200":
+          description: OK

@@ -1,5 +1,9 @@
 /bin/
-/dist/
+**/dist/
+**/.terraform/
+**/node_modules/
+**/.tmp-typecheck/
+**/terraform.tfstate*
 coverage.out
 tests.json
 gonk-pipeline.yml

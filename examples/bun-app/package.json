@@ -1,0 +1,8 @@
+{
+  "name": "gonk-bun-example",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ]
+}
