@@ -112,6 +112,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "pr_single_commit_app_a",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/a")
 				r.WriteFile("app-a/main.go", "package main\n// changed\nfunc main() {}\n")
@@ -132,6 +133,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "pr_diverged_main_three_dot",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/a")
 				r.WriteFile("app-a/main.go", "package main\n// pr edit\nfunc main() {}\n")
@@ -155,6 +157,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "pr_merge_from_main",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/a")
 				r.WriteFile("app-a/main.go", "package main\n// pr edit\nfunc main() {}\n")
@@ -181,6 +184,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "pr_edit_then_revert_app_a",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/revert")
 				r.WriteFile("app-a/main.go", "package main\n// temp\nfunc main() {}\n")
@@ -202,6 +206,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "pr_exclude_markdown_under_app_a",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/app-a-md")
 				r.WriteFile("app-a/README.md", "# App A notes\n")
@@ -220,6 +225,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "pr_file_deletion",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/delete")
 				r.Remove("app-a/helper.go")
@@ -238,6 +244,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "pr_cross_app_rename_git_mv",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/rename")
 				r.Move("app-a/util.go", "app-b/util.go")
@@ -256,6 +263,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "pr_non_ascii_utf8_filename",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/utf8")
 				r.WriteFile("app-a/café.go", "package main\nfunc cafe() {}\n")
@@ -274,6 +282,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "pr_dotfile_buildkite_change",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/ci")
 				r.WriteFile(".buildkite/pipeline.yml", "steps:\n  - command: echo changed\n")
@@ -292,6 +301,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "pr_docs_only",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/docs")
 				r.WriteFile("docs/README.md", "# Docs only\n")
@@ -310,6 +320,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "main_single_commit",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.WriteFile("app-a/main.go", "package main\n// main edit\nfunc main() {}\n")
 				r.Commit("direct commit to main")
@@ -326,6 +337,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "main_multi_commit_push",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.WriteFile("app-a/main.go", "package main\n// commit 1\nfunc main() {}\n")
 				r.Commit("commit 1: app-a")
@@ -344,6 +356,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "main_merge_commit_two_apps",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/both")
 				r.WriteFile("app-a/main.go", "package main\n// a\nfunc main() {}\n")
@@ -366,6 +379,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "main_initial_root_commit",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				return r.CloneFull("main", "main"), gitdiff.Options{
 					Mode: gitdiff.ModeCI,
@@ -378,6 +392,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "tag_or_rebuild_on_older_main_commit",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.WriteFile("app-a/main.go", "package main\n// release commit\nfunc main() {}\n")
 				releaseSHA := r.Commit("release commit")
@@ -402,6 +417,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "checkout_shallow_depth1_all_branches",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/shallow")
 				r.WriteFile("app-a/main.go", "package main\n// c1\nfunc main() {}\n")
@@ -421,6 +437,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "checkout_single_branch_without_fetch",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/single")
 				r.WriteFile("app-a/main.go", "package main\n// single\nfunc main() {}\n")
@@ -439,6 +456,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "checkout_single_branch_with_fetch_diff_base",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/single-fetch")
 				r.WriteFile("app-a/main.go", "package main\n// single\nfunc main() {}\n")
@@ -458,6 +476,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "checkout_buildkite_pr_head_ref_with_fetch_diff_base",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/pr1")
 				r.WriteFile("app-a/main.go", "package main\n// pr1\nfunc main() {}\n")
@@ -477,6 +496,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "checkout_buildkite_pr_head_ref_without_fetch",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/pr1")
 				r.WriteFile("app-a/main.go", "package main\n// pr1\nfunc main() {}\n")
@@ -495,6 +515,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "checkout_buildkite_pr_merge_ref",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/pr2")
 				r.WriteFile("app-a/main.go", "package main\n// pr2\nfunc main() {}\n")
@@ -522,6 +543,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "checkout_blobless_filter",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/blobless")
 				r.WriteFile("app-a/main.go", "package main\n// blobless\nfunc main() {}\n")
@@ -545,6 +567,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "working_tree_dirty_on_pr",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/dirty")
 				r.WriteFile("app-a/main.go", "package main\n// committed\nfunc main() {}\n")
@@ -567,6 +590,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "working_tree_dirty_on_main",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.WriteFile("app-a/main.go", "package main\n// committed\nfunc main() {}\n")
 				r.Commit("commit app-a on main")
@@ -586,6 +610,7 @@ func TestIteration0Scenarios(t *testing.T) {
 		{
 			name: "stale_origin_main_with_fetch_failure",
 			setup: func(t *testing.T) (string, gitdiff.Options) {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/stale")
 				r.WriteFile("app-a/main.go", "package main\n// a\nfunc main() {}\n")

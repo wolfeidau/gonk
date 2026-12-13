@@ -147,77 +147,89 @@ func toCommandStep(s *graph.Step) *pipeline.CommandStep {
 	if len(s.DependsOn) > 0 {
 		rem["depends_on"] = slices.Clone(s.DependsOn)
 	}
-
 	if s.CI != nil {
-		if len(s.CI.ArtifactPaths) > 0 {
-			cs.ArtifactPaths = slices.Clone(s.CI.ArtifactPaths)
-		}
-		if len(s.CI.Secrets) > 0 {
-			secrets := make(pipeline.Secrets, 0, len(s.CI.Secrets))
-			for _, key := range s.CI.Secrets {
-				secrets = append(secrets, pipeline.Secret{Key: key})
-			}
-			cs.Secrets = secrets
-		}
-		if len(s.CI.Plugins) > 0 {
-			plugins := make(pipeline.Plugins, 0, len(s.CI.Plugins))
-			for _, raw := range s.CI.Plugins {
-				sources := make([]string, 0, len(raw))
-				for src := range raw {
-					sources = append(sources, src)
-				}
-				slices.Sort(sources)
-				for _, src := range sources {
-					plugins = append(plugins, &pipeline.Plugin{
-						Source: src,
-						Config: raw[src],
-					})
-				}
-			}
-			cs.Plugins = plugins
-		}
-		if len(s.CI.Agents) > 0 {
-			rem["agents"] = maps.Clone(s.CI.Agents)
-		}
-		if s.CI.Matrix != nil {
-			rem["matrix"] = s.CI.Matrix
-		}
-		if s.CI.Retry != nil {
-			rem["retry"] = s.CI.Retry
-		}
-		if s.CI.Concurrency > 0 {
-			rem["concurrency"] = s.CI.Concurrency
-		}
-		if s.CI.ConcurrencyGroup != "" {
-			rem["concurrency_group"] = s.CI.ConcurrencyGroup
-		}
-		if s.CI.If != "" {
-			rem["if"] = s.CI.If
-		}
-		if s.CI.TimeoutInMinutes > 0 {
-			rem["timeout_in_minutes"] = s.CI.TimeoutInMinutes
-		}
+		applyCIMetadata(cs, rem, s.CI)
 	}
-
 	if len(rem) > 0 {
 		cs.RemainingFields = rem
 	}
 	return cs
 }
 
+func applyCIMetadata(cs *pipeline.CommandStep, rem map[string]any, ci *graph.CIMetadata) {
+	if len(ci.ArtifactPaths) > 0 {
+		cs.ArtifactPaths = slices.Clone(ci.ArtifactPaths)
+	}
+	if len(ci.Secrets) > 0 {
+		cs.Secrets = buildSecrets(ci.Secrets)
+	}
+	if len(ci.Plugins) > 0 {
+		cs.Plugins = buildPlugins(ci.Plugins)
+	}
+	if len(ci.Agents) > 0 {
+		rem["agents"] = maps.Clone(ci.Agents)
+	}
+	if ci.Matrix != nil {
+		rem["matrix"] = ci.Matrix
+	}
+	if ci.Retry != nil {
+		rem["retry"] = ci.Retry
+	}
+	if ci.Concurrency > 0 {
+		rem["concurrency"] = ci.Concurrency
+	}
+	if ci.ConcurrencyGroup != "" {
+		rem["concurrency_group"] = ci.ConcurrencyGroup
+	}
+	if ci.If != "" {
+		rem["if"] = ci.If
+	}
+	if ci.TimeoutInMinutes > 0 {
+		rem["timeout_in_minutes"] = ci.TimeoutInMinutes
+	}
+}
+
+func buildSecrets(keys []string) pipeline.Secrets {
+	secrets := make(pipeline.Secrets, 0, len(keys))
+	for _, key := range keys {
+		secrets = append(secrets, pipeline.Secret{Key: key})
+	}
+	return secrets
+}
+
+func buildPlugins(rawPlugins []map[string]any) pipeline.Plugins {
+	plugins := make(pipeline.Plugins, 0, len(rawPlugins))
+	for _, raw := range rawPlugins {
+		sources := make([]string, 0, len(raw))
+		for src := range raw {
+			sources = append(sources, src)
+		}
+		slices.Sort(sources)
+		for _, src := range sources {
+			plugins = append(plugins, &pipeline.Plugin{
+				Source: src,
+				Config: raw[src],
+			})
+		}
+	}
+	return plugins
+}
+
 func shellQuote(s string) string {
 	if s == "" {
 		return "''"
 	}
-	safe := true
 	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '/' || r == '-' || r == '_' || r == '.') {
-			safe = false
-			break
+		if !isShellSafeRune(r) {
+			return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 		}
 	}
-	if safe {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return s
+}
+
+func isShellSafeRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') ||
+		(r >= 'A' && r <= 'Z') ||
+		(r >= '0' && r <= '9') ||
+		r == '/' || r == '-' || r == '_' || r == '.'
 }

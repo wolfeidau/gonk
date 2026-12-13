@@ -22,9 +22,9 @@ type Repo struct {
 }
 
 // New creates a new bare origin repository and seed clone with a baseline commit on main.
-func New(t testing.TB) *Repo {
-	t.Helper()
-	r := NewEmpty(t)
+func New(tb testing.TB) *Repo {
+	tb.Helper()
+	r := NewEmpty(tb)
 	r.WriteFile("go.mod", "module example.com/model\n\ngo 1.27\n")
 	r.WriteFile("app-a/main.go", "package main\n\nfunc main() {}\n")
 	r.WriteFile("app-a/helper.go", "package main\n\nfunc helper() string { return \"a\" }\n")
@@ -38,14 +38,14 @@ func New(t testing.TB) *Repo {
 }
 
 // NewEmpty creates a bare origin repository and an empty seed repo on branch main (no commits yet).
-func NewEmpty(t testing.TB) *Repo {
-	t.Helper()
-	root := t.TempDir()
+func NewEmpty(tb testing.TB) *Repo {
+	tb.Helper()
+	root := tb.TempDir()
 	origin := filepath.Join(root, "origin.git")
 	seed := filepath.Join(root, "seed")
 
 	r := &Repo{
-		t:         t,
+		t:         tb,
 		RootDir:   root,
 		OriginDir: origin,
 		SeedDir:   seed,
@@ -65,14 +65,14 @@ func (r *Repo) WriteFile(rel, content string) {
 }
 
 // WriteFile writes content to a relative path inside dir, creating parent directories.
-func WriteFile(t testing.TB, dir, rel, content string) {
-	t.Helper()
+func WriteFile(tb testing.TB, dir, rel, content string) {
+	tb.Helper()
 	full := filepath.Join(dir, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", full, err)
+	if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+		tb.Fatalf("mkdir %s: %v", full, err)
 	}
-	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s: %v", full, err)
+	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+		tb.Fatalf("write %s: %v", full, err)
 	}
 }
 
@@ -86,7 +86,7 @@ func (r *Repo) Remove(rel string) {
 func (r *Repo) Move(src, dst string) {
 	r.t.Helper()
 	dstFull := filepath.Join(r.SeedDir, filepath.FromSlash(dst))
-	if err := os.MkdirAll(filepath.Dir(dstFull), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dstFull), 0o750); err != nil {
 		r.t.Fatalf("mkdir %s: %v", dstFull, err)
 	}
 	r.git(r.SeedDir, "mv", "--", src, dst)
@@ -194,7 +194,7 @@ func (r *Repo) CloneBlobless(name, branch string) string {
 func (r *Repo) CloneBuildkiteRef(name, refspec string) string {
 	r.t.Helper()
 	dst := filepath.Join(r.RootDir, "checkout-"+name)
-	if err := os.MkdirAll(dst, 0o755); err != nil {
+	if err := os.MkdirAll(dst, 0o750); err != nil {
 		r.t.Fatalf("mkdir %s: %v", dst, err)
 	}
 	r.git(dst, "init", "--initial-branch=main")
@@ -215,7 +215,7 @@ func (r *Repo) git(dir string, args ...string) string {
 	r.clock = r.clock.Add(time.Minute)
 	ts := r.clock.Format(time.RFC3339)
 
-	cmd := exec.Command("git", args...)
+	cmd := exec.CommandContext(r.t.Context(), "git", args...) //nolint:gosec // test fixture helper invokes git with controlled arguments
 	cmd.Dir = dir
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),

@@ -23,16 +23,21 @@ import (
 )
 
 func main() {
+	os.Exit(mainExitCode())
+}
+
+func mainExitCode() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			slog.New(slog.NewTextHandler(os.Stderr, nil)).Error("command failed", "err", err)
-			os.Exit(1)
+			return 1
 		}
-		os.Exit(2)
+		return 2
 	}
+	return 0
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -284,11 +289,11 @@ func runEmit(ctx context.Context, args []string, stdout, stderr io.Writer) error
 
 func writeOutputFile(path string, data []byte) error {
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return err
 		}
 	}
-	return os.WriteFile(path, data, 0o644)
+	return os.WriteFile(path, data, 0o600)
 }
 
 type stringSliceFlag []string
@@ -298,7 +303,7 @@ func (s *stringSliceFlag) String() string {
 }
 
 func (s *stringSliceFlag) Set(val string) error {
-	for _, part := range strings.Split(val, ",") {
+	for part := range strings.SplitSeq(val, ",") {
 		part = strings.TrimSpace(part)
 		if part != "" {
 			*s = append(*s, part)

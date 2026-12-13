@@ -23,6 +23,13 @@ var skippedDirs = map[string]struct{}{
 	"testdata":     {},
 }
 
+type rootContext struct {
+	absRoot         string
+	hasRootGolangCI bool
+	hasRootGoWork   bool
+	allGoModDirs    []string
+}
+
 // Discover scans rootDir for supported project conventions (Go modules in Iteration 1)
 // and returns a plain Graph of apps, groups, steps, and watched input globs.
 func Discover(ctx context.Context, rootDir string, logger *slog.Logger) (*graph.Graph, error) {
@@ -34,8 +41,34 @@ func Discover(ctx context.Context, rootDir string, logger *slog.Logger) (*graph.
 		return nil, fmt.Errorf("failed to resolve root dir %q: %w", rootDir, err)
 	}
 
+	goModDirs, err := findGoModDirs(ctx, absRoot)
+	if err != nil {
+		return nil, err
+	}
+
+	g := &graph.Graph{
+		RootDir:      absRoot,
+		GlobalInputs: discoverGlobalInputs(absRoot),
+	}
+
+	rc := rootContext{
+		absRoot:         absRoot,
+		hasRootGolangCI: hasGolangCIConfig(absRoot),
+		hasRootGoWork:   fileExists(filepath.Join(absRoot, "go.work")),
+		allGoModDirs:    goModDirs,
+	}
+
+	appNames := assignAppNames(absRoot, goModDirs)
+	for i, dir := range goModDirs {
+		addGoModule(g, rc, dir, appNames[i], logger)
+	}
+
+	return g, nil
+}
+
+func findGoModDirs(ctx context.Context, absRoot string) ([]string, error) {
 	var goModDirs []string
-	err = filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -43,11 +76,8 @@ func Discover(ctx context.Context, rootDir string, logger *slog.Logger) (*graph.
 			return walkErr
 		}
 		if d.IsDir() {
-			name := d.Name()
-			if p != absRoot {
-				if _, skip := skippedDirs[name]; skip || strings.HasPrefix(name, ".") {
-					return filepath.SkipDir
-				}
+			if p != absRoot && shouldSkipDir(d.Name()) {
+				return filepath.SkipDir
 			}
 			return nil
 		}
@@ -64,164 +94,168 @@ func Discover(ctx context.Context, rootDir string, logger *slog.Logger) (*graph.
 		return nil, fmt.Errorf("failed to scan repository %q: %w", absRoot, err)
 	}
 
-	slices.SortFunc(goModDirs, func(a, b string) int {
-		if a == "." && b != "." {
-			return -1
-		}
-		if b == "." && a != "." {
-			return 1
-		}
-		return strings.Compare(a, b)
-	})
+	slices.SortFunc(goModDirs, compareRepoDirs)
+	return goModDirs, nil
+}
 
-	g := &graph.Graph{
-		RootDir: absRoot,
+func shouldSkipDir(name string) bool {
+	if _, skip := skippedDirs[name]; skip {
+		return true
 	}
+	return strings.HasPrefix(name, ".")
+}
 
+func compareRepoDirs(a, b string) int {
+	if a == "." && b != "." {
+		return -1
+	}
+	if b == "." && a != "." {
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
+func discoverGlobalInputs(absRoot string) []string {
+	var inputs []string
 	if dirExists(filepath.Join(absRoot, ".buildkite")) {
-		g.GlobalInputs = append(g.GlobalInputs, ".buildkite/**")
+		inputs = append(inputs, ".buildkite/**")
+	}
+	if fileExists(filepath.Join(absRoot, "mise.toml")) {
+		inputs = append(inputs, "mise.toml", "mise.lock")
 	}
 	if fileExists(filepath.Join(absRoot, "aqua.yaml")) {
-		g.GlobalInputs = append(g.GlobalInputs, "aqua.yaml", "aqua-checksums.json")
+		inputs = append(inputs, "aqua.yaml", "aqua-checksums.json")
 	}
+	return inputs
+}
 
-	hasRootGolangCI := fileExists(filepath.Join(absRoot, ".golangci.yml")) ||
-		fileExists(filepath.Join(absRoot, ".golangci.yaml"))
-	hasRootGoWork := fileExists(filepath.Join(absRoot, "go.work"))
-
-	// Derive unique app names before creating steps.
-	rawNames := make([]string, len(goModDirs))
-	nameCounts := make(map[string]int, len(goModDirs))
-	for i, dir := range goModDirs {
+func assignAppNames(absRoot string, dirs []string) []string {
+	rawNames := make([]string, len(dirs))
+	counts := make(map[string]int, len(dirs))
+	for i, dir := range dirs {
 		name := deriveGoAppName(absRoot, dir)
 		rawNames[i] = name
-		nameCounts[name]++
+		counts[name]++
+	}
+	for i, dir := range dirs {
+		if counts[rawNames[i]] > 1 && dir != "." {
+			rawNames[i] = sanitizeKey(strings.ReplaceAll(dir, "/", "-"))
+		}
+	}
+	return rawNames
+}
+
+func addGoModule(g *graph.Graph, rc rootContext, dir, appName string, logger *slog.Logger) {
+	modAbsDir := rc.absRoot
+	if dir != "." {
+		modAbsDir = filepath.Join(rc.absRoot, filepath.FromSlash(dir))
 	}
 
-	for i, dir := range goModDirs {
-		appName := rawNames[i]
-		if nameCounts[appName] > 1 && dir != "." {
-			appName = sanitizeKey(strings.ReplaceAll(dir, "/", "-"))
-		}
+	hasLocalGolangCI := hasGolangCIConfig(modAbsDir)
+	hasGoreleaser := fileExists(filepath.Join(modAbsDir, ".goreleaser.yaml")) ||
+		fileExists(filepath.Join(modAbsDir, ".goreleaser.yml"))
 
-		modAbsDir := absRoot
-		if dir != "." {
-			modAbsDir = filepath.Join(absRoot, filepath.FromSlash(dir))
-		}
+	baseInclude := goModuleBaseIncludes(rc, dir, modAbsDir)
+	baseExclude := goModuleExcludes(rc.allGoModDirs, dir)
 
-		hasLocalGolangCI := fileExists(filepath.Join(modAbsDir, ".golangci.yml")) ||
-			fileExists(filepath.Join(modAbsDir, ".golangci.yaml"))
-		hasGoreleaser := fileExists(filepath.Join(modAbsDir, ".goreleaser.yaml")) ||
-			fileExists(filepath.Join(modAbsDir, ".goreleaser.yml"))
-		hasLocalAqua := dir != "." && (fileExists(filepath.Join(modAbsDir, "aqua.yaml")) ||
-			fileExists(filepath.Join(modAbsDir, "aqua-checksums.json")))
+	lintCmd, lintInclude := goLintConfig(dir, baseInclude, hasLocalGolangCI, rc.hasRootGolangCI)
+	buildCmd, buildInclude := goBuildConfig(dir, baseInclude, hasGoreleaser)
 
-		baseInclude := []string{
-			prefixGlob(dir, "**/*.go"),
-			prefixGlob(dir, "go.{mod,sum}"),
-		}
-		if hasRootGoWork {
-			baseInclude = append(baseInclude, "go.work", "go.work.sum")
-		}
-		if hasLocalAqua {
-			baseInclude = append(baseInclude,
-				prefixGlob(dir, "aqua.yaml"),
-				prefixGlob(dir, "aqua-checksums.json"),
-			)
-		}
+	g.Apps = append(g.Apps, &graph.App{
+		Name:   appName,
+		Dir:    dir,
+		Kind:   "go",
+		Source: "discovered",
+	})
+	g.Groups = append(g.Groups, &graph.Group{
+		Key:   appName,
+		Label: appName,
+	})
+	g.Steps = append(g.Steps,
+		newGoStep(appName, "lint", dir, lintCmd, lintInclude, baseExclude),
+		newGoStep(appName, "test", dir, "go test -race -count=1 ./...", slices.Clone(baseInclude), baseExclude),
+		newGoStep(appName, "build", dir, buildCmd, buildInclude, baseExclude),
+	)
 
-		baseExclude := []string{
-			prefixGlob(dir, "**/*.md"),
-		}
-		// Exclude nested Go modules from a parent module's recursive glob so
-		// edits in examples/go-app do not trigger the root module.
-		for _, other := range goModDirs {
-			if other == dir {
-				continue
-			}
-			if dir == "." {
-				baseExclude = append(baseExclude, other+"/**")
-			} else if strings.HasPrefix(other, dir+"/") {
-				baseExclude = append(baseExclude, other+"/**")
-			}
-		}
+	logger.Debug("discovered go module", "app", appName, "dir", dir, "goreleaser", hasGoreleaser, "golangci", hasLocalGolangCI || rc.hasRootGolangCI)
+}
 
-		lintCmd := "go vet ./..."
-		lintInclude := slices.Clone(baseInclude)
-		if hasLocalGolangCI || hasRootGolangCI {
-			lintCmd = "golangci-lint run ./..."
-			if hasLocalGolangCI {
-				lintInclude = append(lintInclude, prefixGlob(dir, ".golangci.{yml,yaml}"))
-			}
-			if hasRootGolangCI && dir != "." {
-				lintInclude = append(lintInclude, ".golangci.{yml,yaml}")
-			}
-		}
-
-		buildCmd := "go build ./..."
-		buildInclude := slices.Clone(baseInclude)
-		if hasGoreleaser {
-			buildCmd = "goreleaser release --snapshot --clean"
-			buildInclude = append(buildInclude, prefixGlob(dir, ".goreleaser.{yml,yaml}"))
-		}
-
-		g.Apps = append(g.Apps, &graph.App{
-			Name:   appName,
-			Dir:    dir,
-			Kind:   "go",
-			Source: "discovered",
-		})
-		g.Groups = append(g.Groups, &graph.Group{
-			Key:   appName,
-			Label: appName,
-		})
-
-		g.Steps = append(g.Steps,
-			&graph.Step{
-				Key:     appName + "-lint",
-				Label:   appName + ": lint",
-				App:     appName,
-				Group:   appName,
-				Dir:     dir,
-				Command: lintCmd,
-				Inputs: graph.Inputs{
-					Include: lintInclude,
-					Exclude: slices.Clone(baseExclude),
-				},
-				Source: "convention",
-			},
-			&graph.Step{
-				Key:     appName + "-test",
-				Label:   appName + ": test",
-				App:     appName,
-				Group:   appName,
-				Dir:     dir,
-				Command: "go test -race -count=1 ./...",
-				Inputs: graph.Inputs{
-					Include: slices.Clone(baseInclude),
-					Exclude: slices.Clone(baseExclude),
-				},
-				Source: "convention",
-			},
-			&graph.Step{
-				Key:     appName + "-build",
-				Label:   appName + ": build",
-				App:     appName,
-				Group:   appName,
-				Dir:     dir,
-				Command: buildCmd,
-				Inputs: graph.Inputs{
-					Include: buildInclude,
-					Exclude: slices.Clone(baseExclude),
-				},
-				Source: "convention",
-			},
-		)
-
-		logger.Debug("discovered go module", "app", appName, "dir", dir, "goreleaser", hasGoreleaser, "golangci", hasLocalGolangCI || hasRootGolangCI)
+func goModuleBaseIncludes(rc rootContext, dir, modAbsDir string) []string {
+	inc := []string{
+		prefixGlob(dir, "**/*.go"),
+		prefixGlob(dir, "go.{mod,sum}"),
 	}
+	if rc.hasRootGoWork {
+		inc = append(inc, "go.work", "go.work.sum")
+	}
+	if dir != "." {
+		if fileExists(filepath.Join(modAbsDir, "mise.toml")) || fileExists(filepath.Join(modAbsDir, "mise.lock")) {
+			inc = append(inc, prefixGlob(dir, "mise.toml"), prefixGlob(dir, "mise.lock"))
+		}
+		if fileExists(filepath.Join(modAbsDir, "aqua.yaml")) || fileExists(filepath.Join(modAbsDir, "aqua-checksums.json")) {
+			inc = append(inc, prefixGlob(dir, "aqua.yaml"), prefixGlob(dir, "aqua-checksums.json"))
+		}
+	}
+	return inc
+}
 
-	return g, nil
+func goModuleExcludes(allDirs []string, dir string) []string {
+	exc := []string{prefixGlob(dir, "**/*.md")}
+	// Exclude nested Go modules from a parent module's recursive glob so
+	// edits in examples/go-app do not trigger the root module.
+	for _, other := range allDirs {
+		if other == dir {
+			continue
+		}
+		if dir == "." || strings.HasPrefix(other, dir+"/") {
+			exc = append(exc, other+"/**")
+		}
+	}
+	return exc
+}
+
+func goLintConfig(dir string, baseInclude []string, hasLocal, hasRoot bool) (string, []string) {
+	inc := slices.Clone(baseInclude)
+	if !hasLocal && !hasRoot {
+		return "go vet ./...", inc
+	}
+	if hasLocal {
+		inc = append(inc, prefixGlob(dir, ".golangci.{yml,yaml}"))
+	}
+	if hasRoot && dir != "." {
+		inc = append(inc, ".golangci.{yml,yaml}")
+	}
+	return "golangci-lint run ./...", inc
+}
+
+func goBuildConfig(dir string, baseInclude []string, hasGoreleaser bool) (string, []string) {
+	inc := slices.Clone(baseInclude)
+	if !hasGoreleaser {
+		return "go build ./...", inc
+	}
+	inc = append(inc, prefixGlob(dir, ".goreleaser.{yml,yaml}"))
+	return "goreleaser release --snapshot --clean", inc
+}
+
+func newGoStep(appName, action, dir, command string, include, exclude []string) *graph.Step {
+	return &graph.Step{
+		Key:     appName + "-" + action,
+		Label:   appName + ": " + action,
+		App:     appName,
+		Group:   appName,
+		Dir:     dir,
+		Command: command,
+		Inputs: graph.Inputs{
+			Include: include,
+			Exclude: slices.Clone(exclude),
+		},
+		Source: "convention",
+	}
+}
+
+func hasGolangCIConfig(dir string) bool {
+	return fileExists(filepath.Join(dir, ".golangci.yml")) ||
+		fileExists(filepath.Join(dir, ".golangci.yaml"))
 }
 
 func deriveGoAppName(absRoot, relDir string) string {
@@ -235,7 +269,7 @@ func deriveGoAppName(absRoot, relDir string) string {
 }
 
 func parseGoModPath(goModFile string) string {
-	f, err := os.Open(goModFile)
+	f, err := os.Open(goModFile) //nolint:gosec // goModFile is discovered inside the scanned repository root
 	if err != nil {
 		return ""
 	}

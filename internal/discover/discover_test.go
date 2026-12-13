@@ -19,11 +19,12 @@ func TestDiscoverGoModuleWithGoreleaserAndGolangCI(t *testing.T) {
 	gitfixture.WriteFile(t, dir, ".goreleaser.yaml", "version: 2\n")
 	gitfixture.WriteFile(t, dir, ".golangci.yml", "version: \"2\"\n")
 	gitfixture.WriteFile(t, dir, ".buildkite/pipeline.yml", "steps: []\n")
+	gitfixture.WriteFile(t, dir, "mise.toml", "[tools]\ngo = \"1.27.4\"\n")
 
 	g, err := discover.Discover(context.Background(), dir, nil)
 	require.NoError(t, err)
 
-	require.Equal(t, []string{".buildkite/**"}, g.GlobalInputs)
+	require.Equal(t, []string{".buildkite/**", "mise.toml", "mise.lock"}, g.GlobalInputs)
 	require.Len(t, g.Apps, 1)
 	require.Equal(t, "mytool", g.Apps[0].Name)
 	require.Equal(t, ".", g.Apps[0].Dir)
@@ -74,10 +75,23 @@ func TestDiscoverNestedGoModulesIsolateInputs(t *testing.T) {
 	gitfixture.WriteFile(t, dir, "examples/go-app/go.mod", "module example.com/go-app\n\ngo 1.27\n")
 	gitfixture.WriteFile(t, dir, "examples/go-app/main.go", "package main\nfunc main() {}\n")
 	gitfixture.WriteFile(t, dir, "examples/go-app/.goreleaser.yaml", "version: 2\n")
+	gitfixture.WriteFile(t, dir, "examples/go-app/mise.toml", "[tools]\ngo = \"1.27.4\"\n")
 
 	g, err := discover.Discover(context.Background(), dir, nil)
 	require.NoError(t, err)
 	require.Len(t, g.Apps, 2)
+
+	// Editing examples/go-app/mise.lock invalidates go-app steps without triggering rootapp.
+	lockPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"examples/go-app/mise.lock"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Len(t, lockPlan.SelectedSteps, 3)
+	for _, s := range lockPlan.SelectedSteps {
+		require.Equal(t, "go-app", s.App)
+	}
 
 	// Editing examples/go-app/main.go must ONLY select go-app steps, not rootapp steps.
 	plan, err := graph.Resolve(g, gitdiff.Result{

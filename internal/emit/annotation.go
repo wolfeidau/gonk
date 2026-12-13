@@ -15,102 +15,124 @@ const maxListedChangedFiles = 50
 func RenderAnnotation(plan *graph.Plan) string {
 	var b strings.Builder
 
-	summary := annotationSummary(plan)
 	b.WriteString("<details>\n")
-	fmt.Fprintf(&b, "<summary>%s</summary>\n\n", escapeHTML(summary))
+	fmt.Fprintf(&b, "<summary>%s</summary>\n\n", escapeHTML(annotationSummary(plan)))
 
-	fmt.Fprintf(&b, "- Mode: `%s` (git diff: `%s` / `%s`)\n", plan.Mode, plan.Diff.Mode, plan.Diff.Status)
+	writeAnnotationMeta(&b, plan)
+	writeAnnotationWarnings(&b, plan.Warnings)
+	writeAnnotationChangedFiles(&b, plan.Diff.ChangedPaths)
+	writeAnnotationSelected(&b, plan)
+	writeAnnotationOmitted(&b, plan.Decisions)
+	writeAnnotationShadow(&b, plan)
+
+	b.WriteString("</details>\n")
+	return b.String()
+}
+
+func writeAnnotationMeta(b *strings.Builder, plan *graph.Plan) {
+	fmt.Fprintf(b, "- Mode: `%s` (git diff: `%s` / `%s`)\n", plan.Mode, plan.Diff.Mode, plan.Diff.Status)
 	if plan.Diff.Reason != "" {
-		fmt.Fprintf(&b, "- Reason: %s\n", plan.Diff.Reason)
+		fmt.Fprintf(b, "- Reason: %s\n", plan.Diff.Reason)
 	}
 	if plan.Diff.BaseRef != "" {
 		if plan.Diff.BaseSHA != "" {
-			fmt.Fprintf(&b, "- Base: `%s` (`%s`)\n", plan.Diff.BaseRef, shortSHA(plan.Diff.BaseSHA))
+			fmt.Fprintf(b, "- Base: `%s` (`%s`)\n", plan.Diff.BaseRef, shortSHA(plan.Diff.BaseSHA))
 		} else {
-			fmt.Fprintf(&b, "- Base: `%s`\n", plan.Diff.BaseRef)
+			fmt.Fprintf(b, "- Base: `%s`\n", plan.Diff.BaseRef)
 		}
 	}
 	if plan.Diff.MergeBaseSHA != "" {
-		fmt.Fprintf(&b, "- Merge-base: `%s`\n", shortSHA(plan.Diff.MergeBaseSHA))
+		fmt.Fprintf(b, "- Merge-base: `%s`\n", shortSHA(plan.Diff.MergeBaseSHA))
 	}
 	if plan.Diff.HeadSHA != "" {
-		fmt.Fprintf(&b, "- HEAD: `%s`\n", shortSHA(plan.Diff.HeadSHA))
+		fmt.Fprintf(b, "- HEAD: `%s`\n", shortSHA(plan.Diff.HeadSHA))
 	}
 	b.WriteString("\n")
+}
 
-	if len(plan.Warnings) > 0 {
-		b.WriteString("### Warnings\n\n")
-		for _, w := range plan.Warnings {
-			fmt.Fprintf(&b, "- %s\n", w)
-		}
-		b.WriteString("\n")
+func writeAnnotationWarnings(b *strings.Builder, warnings []string) {
+	if len(warnings) == 0 {
+		return
 	}
-
-	if len(plan.Diff.ChangedPaths) > 0 {
-		fmt.Fprintf(&b, "### Changed files (%d)\n\n", len(plan.Diff.ChangedPaths))
-		limit := min(len(plan.Diff.ChangedPaths), maxListedChangedFiles)
-		for _, p := range plan.Diff.ChangedPaths[:limit] {
-			fmt.Fprintf(&b, "- `%s`\n", p)
-		}
-		if len(plan.Diff.ChangedPaths) > limit {
-			fmt.Fprintf(&b, "- ... and %d more\n", len(plan.Diff.ChangedPaths)-limit)
-		}
-		b.WriteString("\n")
+	b.WriteString("### Warnings\n\n")
+	for _, w := range warnings {
+		fmt.Fprintf(b, "- %s\n", w)
 	}
+	b.WriteString("\n")
+}
 
+func writeAnnotationChangedFiles(b *strings.Builder, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "### Changed files (%d)\n\n", len(paths))
+	limit := min(len(paths), maxListedChangedFiles)
+	for _, p := range paths[:limit] {
+		fmt.Fprintf(b, "- `%s`\n", p)
+	}
+	if len(paths) > limit {
+		fmt.Fprintf(b, "- ... and %d more\n", len(paths)-limit)
+	}
+	b.WriteString("\n")
+}
+
+func writeAnnotationSelected(b *strings.Builder, plan *graph.Plan) {
 	b.WriteString("### Selected steps\n\n")
 	if plan.NoOp {
-		fmt.Fprintf(&b, "No steps matched changed files. Emitted fallback no-op step `%s`.\n\n", graph.NoOpStepKey)
-	} else {
-		b.WriteString("| Step | App | Reason |\n")
-		b.WriteString("| --- | --- | --- |\n")
-		for _, d := range plan.Decisions {
-			if !d.Selected {
-				continue
-			}
-			fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", d.Key, dashIfEmpty(d.App), escapeTableCell(d.Reason))
-		}
-		b.WriteString("\n")
+		fmt.Fprintf(b, "No steps matched changed files. Emitted fallback no-op step `%s`.\n\n", graph.NoOpStepKey)
+		return
 	}
-
-	var omitted []graph.Decision
+	b.WriteString("| Step | App | Reason |\n")
+	b.WriteString("| --- | --- | --- |\n")
 	for _, d := range plan.Decisions {
+		if !d.Selected {
+			continue
+		}
+		fmt.Fprintf(b, "| `%s` | `%s` | %s |\n", d.Key, dashIfEmpty(d.App), escapeTableCell(d.Reason))
+	}
+	b.WriteString("\n")
+}
+
+func writeAnnotationOmitted(b *strings.Builder, decisions []graph.Decision) {
+	var omitted []graph.Decision
+	for _, d := range decisions {
 		if !d.Selected {
 			omitted = append(omitted, d)
 		}
 	}
-	if len(omitted) > 0 {
-		b.WriteString("### Omitted steps\n\n")
-		b.WriteString("| Step | App | Reason |\n")
-		b.WriteString("| --- | --- | --- |\n")
-		for _, d := range omitted {
-			fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", d.Key, dashIfEmpty(d.App), escapeTableCell(d.Reason))
-		}
-		b.WriteString("\n")
+	if len(omitted) == 0 {
+		return
 	}
-
-	if plan.Shadow != nil {
-		b.WriteString("### Shadow comparison\n\n")
-		if !plan.Shadow.CanFilter {
-			fmt.Fprintf(&b, "Shadow filtering unavailable: %s\n\n", plan.Shadow.Reason)
-		} else {
-			fmt.Fprintf(&b, "Executed full pipeline (%d steps). Change filtering would have selected %d and omitted %d.\n\n",
-				len(plan.SelectedSteps), len(plan.Shadow.WouldSelect), len(plan.Shadow.WouldOmit))
-			b.WriteString("| Step | Would run | Reason |\n")
-			b.WriteString("| --- | --- | --- |\n")
-			for _, d := range plan.Shadow.Decisions {
-				verdict := "omit"
-				if d.Selected {
-					verdict = "run"
-				}
-				fmt.Fprintf(&b, "| `%s` | %s | %s |\n", d.Key, verdict, escapeTableCell(d.Reason))
-			}
-			b.WriteString("\n")
-		}
+	b.WriteString("### Omitted steps\n\n")
+	b.WriteString("| Step | App | Reason |\n")
+	b.WriteString("| --- | --- | --- |\n")
+	for _, d := range omitted {
+		fmt.Fprintf(b, "| `%s` | `%s` | %s |\n", d.Key, dashIfEmpty(d.App), escapeTableCell(d.Reason))
 	}
+	b.WriteString("\n")
+}
 
-	b.WriteString("</details>\n")
-	return b.String()
+func writeAnnotationShadow(b *strings.Builder, plan *graph.Plan) {
+	if plan.Shadow == nil {
+		return
+	}
+	b.WriteString("### Shadow comparison\n\n")
+	if !plan.Shadow.CanFilter {
+		fmt.Fprintf(b, "Shadow filtering unavailable: %s\n\n", plan.Shadow.Reason)
+		return
+	}
+	fmt.Fprintf(b, "Executed full pipeline (%d steps). Change filtering would have selected %d and omitted %d.\n\n",
+		len(plan.SelectedSteps), len(plan.Shadow.WouldSelect), len(plan.Shadow.WouldOmit))
+	b.WriteString("| Step | Would run | Reason |\n")
+	b.WriteString("| --- | --- | --- |\n")
+	for _, d := range plan.Shadow.Decisions {
+		verdict := "omit"
+		if d.Selected {
+			verdict = "run"
+		}
+		fmt.Fprintf(b, "| `%s` | %s | %s |\n", d.Key, verdict, escapeTableCell(d.Reason))
+	}
+	b.WriteString("\n")
 }
 
 func annotationSummary(plan *graph.Plan) string {

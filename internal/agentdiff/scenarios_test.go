@@ -89,6 +89,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "pr_single_commit_app_a",
 			category: "pr",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/a")
 				r.WriteFile("app-a/main.go", "package main\n// changed\nfunc main() {}\n")
@@ -111,6 +112,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "pr_diverged_main_three_dot",
 			category: "pr",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/a")
 				r.WriteFile("app-a/main.go", "package main\n// pr edit\nfunc main() {}\n")
@@ -136,6 +138,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "pr_merge_from_main",
 			category: "pr",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/a")
 				r.WriteFile("app-a/main.go", "package main\n// pr edit\nfunc main() {}\n")
@@ -164,6 +167,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "pr_edit_then_revert_app_a",
 			category: "pr",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/revert")
 				r.WriteFile("app-a/main.go", "package main\n// temp\nfunc main() {}\n")
@@ -187,6 +191,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "pr_exclude_markdown_under_app_a",
 			category: "glob",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/app-a-md")
 				r.WriteFile("app-a/README.md", "# App A notes\n")
@@ -207,6 +212,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "pr_file_deletion",
 			category: "files",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/delete")
 				r.Remove("app-a/helper.go")
@@ -227,6 +233,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "pr_cross_app_rename_git_mv",
 			category: "files",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/rename")
 				r.Move("app-a/util.go", "app-b/util.go")
@@ -249,6 +256,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "pr_non_ascii_utf8_filename",
 			category: "files",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/utf8")
 				r.WriteFile("app-a/café.go", "package main\nfunc cafe() {}\n")
@@ -272,6 +280,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "pr_dotfile_buildkite_change",
 			category: "glob",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/ci")
 				r.WriteFile(".buildkite/pipeline.yml", "steps:\n  - command: echo changed\n")
@@ -292,6 +301,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "pr_docs_only",
 			category: "pr",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/docs")
 				r.WriteFile("docs/README.md", "# Docs only\n")
@@ -312,6 +322,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "main_single_commit",
 			category: "main",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.WriteFile("app-a/main.go", "package main\n// main edit\nfunc main() {}\n")
 				r.Commit("direct commit to main")
@@ -332,6 +343,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "main_multi_commit_push",
 			category: "main",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.WriteFile("app-a/main.go", "package main\n// commit 1\nfunc main() {}\n")
 				r.Commit("commit 1: app-a")
@@ -355,6 +367,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "main_merge_commit_two_apps",
 			category: "main",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/both")
 				r.WriteFile("app-a/main.go", "package main\n// a\nfunc main() {}\n")
@@ -380,6 +393,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "main_initial_root_commit",
 			category: "main",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t) // only 1 commit (root commit), pushed to main
 				return twoClones(r, "main", func(name string) string {
 					return r.CloneFull(name, "main")
@@ -397,6 +411,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "tag_or_rebuild_on_older_main_commit",
 			category: "tag_rebuild",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.WriteFile("app-a/main.go", "package main\n// release commit\nfunc main() {}\n")
 				releaseSHA := r.Commit("release commit")
@@ -427,6 +442,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "checkout_shallow_depth1_all_branches",
 			category: "checkout",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/shallow")
 				r.WriteFile("app-a/main.go", "package main\n// c1\nfunc main() {}\n")
@@ -451,6 +467,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "checkout_single_branch_without_fetch",
 			category: "checkout",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/single")
 				r.WriteFile("app-a/main.go", "package main\n// single\nfunc main() {}\n")
@@ -473,6 +490,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "checkout_single_branch_with_fetch_diff_base",
 			category: "checkout",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/single-fetch")
 				r.WriteFile("app-a/main.go", "package main\n// single\nfunc main() {}\n")
@@ -498,6 +516,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "checkout_buildkite_pr_head_ref_with_fetch_diff_base",
 			category: "checkout",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/pr1")
 				r.WriteFile("app-a/main.go", "package main\n// pr1\nfunc main() {}\n")
@@ -521,6 +540,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "checkout_buildkite_pr_head_ref_without_fetch",
 			category: "checkout",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/pr1")
 				r.WriteFile("app-a/main.go", "package main\n// pr1\nfunc main() {}\n")
@@ -543,6 +563,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "checkout_buildkite_pr_merge_ref",
 			category: "checkout",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/pr2")
 				r.WriteFile("app-a/main.go", "package main\n// pr2\nfunc main() {}\n")
@@ -573,6 +594,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "checkout_blobless_filter",
 			category: "checkout",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/blobless")
 				r.WriteFile("app-a/main.go", "package main\n// blobless\nfunc main() {}\n")
@@ -598,6 +620,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "working_tree_dirty_on_pr",
 			category: "local_dirty",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/dirty")
 				r.WriteFile("app-a/main.go", "package main\n// committed\nfunc main() {}\n")
@@ -626,6 +649,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "working_tree_dirty_on_main",
 			category: "local_dirty",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.WriteFile("app-a/main.go", "package main\n// committed\nfunc main() {}\n")
 				r.Commit("commit app-a on main")
@@ -649,6 +673,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 			name:     "stale_origin_main_with_fetch_failure",
 			category: "checkout",
 			setup: func(t *testing.T) scenarioSetup {
+				t.Helper()
 				r := gitfixture.New(t)
 				r.Branch("feat/stale")
 				r.WriteFile("app-a/main.go", "package main\n// a\nfunc main() {}\n")
@@ -742,7 +767,7 @@ func TestBuildkiteIfChangedScenarios(t *testing.T) {
 	}
 }
 
-func twoClones(r *gitfixture.Repo, label string, cloneFn func(name string) string, opts agentdiff.Options) scenarioSetup {
+func twoClones(_ *gitfixture.Repo, label string, cloneFn func(name string) string, opts agentdiff.Options) scenarioSetup {
 	s := scenarioSetup{
 		dirForAgentDiff: cloneFn(label + "-extracted"),
 		opts:            opts,

@@ -64,35 +64,22 @@ func (r Result) RunAll() bool {
 // Detect resolves the diff base and changed paths for the repository in opts.Dir.
 // It fails open (StatusFailOpen) on any git or fetch ambiguity rather than risking silent skips.
 func Detect(ctx context.Context, opts Options) Result {
-	mode := opts.Mode
-	if mode == "" {
-		mode = ModeCI
-	}
+	mode := cmp.Or(opts.Mode, ModeCI)
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 
-	r := runner{
-		dir:    opts.Dir,
-		logger: logger,
-	}
-
+	r := runner{dir: opts.Dir, logger: logger}
 	getEnv := envLookup(opts.Env)
 	defaultBranch := cmp.Or(opts.DefaultBranch, getEnv("BUILDKITE_PIPELINE_DEFAULT_BRANCH"), "main")
 	baseRef := resolveBaseRef(opts.BaseRef, defaultBranch, getEnv)
 
-	res := Result{
-		Mode:    mode,
-		BaseRef: baseRef,
-	}
+	res := Result{Mode: mode, BaseRef: baseRef}
 
 	headSHA, err := r.revParse(ctx, "HEAD")
 	if err != nil {
-		res.Status = StatusFailOpen
-		res.Reason = "failed to resolve HEAD"
-		res.DiffErr = fmt.Errorf("failed to resolve HEAD: %w", err)
-		return res
+		return failOpen(res, "failed to resolve HEAD", fmt.Errorf("failed to resolve HEAD: %w", err))
 	}
 	res.HeadSHA = headSHA
 
@@ -106,21 +93,9 @@ func Detect(ctx context.Context, opts Options) Result {
 	}
 
 	if mode == ModeCI {
-		if tag := getEnv("BUILDKITE_TAG"); tag != "" {
+		if reason, ok := ciFullRunReason(defaultBranch, getEnv); ok {
 			res.Status = StatusFullRun
-			res.Reason = fmt.Sprintf("tag build (%s)", tag)
-			if opts.Shadow {
-				res.ChangedPaths = r.headCommitPaths(ctx)
-			}
-			return res
-		}
-
-		branch := getEnv("BUILDKITE_BRANCH")
-		pr := getEnv("BUILDKITE_PULL_REQUEST")
-		isPR := pr != "" && pr != "false"
-		if branch != "" && branch == defaultBranch && !isPR {
-			res.Status = StatusFullRun
-			res.Reason = fmt.Sprintf("default branch build (%s)", branch)
+			res.Reason = reason
 			if opts.Shadow {
 				res.ChangedPaths = r.headCommitPaths(ctx)
 			}
@@ -130,81 +105,101 @@ func Detect(ctx context.Context, opts Options) Result {
 
 	if opts.FetchBase {
 		if err := r.fetchBaseRef(ctx, baseRef); err != nil {
-			res.Status = StatusFailOpen
-			res.Reason = fmt.Sprintf("failed to fetch base ref %q", baseRef)
 			res.FetchErr = err
-			res.DiffErr = err
-			return res
+			return failOpen(res, fmt.Sprintf("failed to fetch base ref %q", baseRef), err)
 		}
 	}
 
-	baseSHA, err := r.revParse(ctx, baseRef)
-	if err != nil && mode == ModeLocal && opts.BaseRef == "" && strings.HasPrefix(baseRef, "origin/") {
-		// In local repos without a configured origin remote, fall back to the local branch name.
-		localRef := strings.TrimPrefix(baseRef, "origin/")
-		if sha, localErr := r.revParse(ctx, localRef); localErr == nil {
-			baseRef = localRef
-			res.BaseRef = localRef
-			baseSHA = sha
-			err = nil
-		}
-	}
+	resolvedRef, baseSHA, err := r.resolveBaseSHA(ctx, mode, opts.BaseRef, baseRef)
 	if err != nil {
-		res.Status = StatusFailOpen
-		res.Reason = fmt.Sprintf("failed to resolve base ref %q", baseRef)
-		res.DiffErr = fmt.Errorf("failed to resolve base ref %q: %w", baseRef, err)
-		return res
+		return failOpen(res, fmt.Sprintf("failed to resolve base ref %q", resolvedRef), err)
 	}
+	res.BaseRef = resolvedRef
 	res.BaseSHA = baseSHA
 
 	mergeBaseSHA, err := r.mergeBase(ctx, baseSHA, headSHA)
 	if err != nil {
-		res.Status = StatusFailOpen
-		res.Reason = fmt.Sprintf("failed to compute merge-base between %q and HEAD", baseRef)
-		res.DiffErr = fmt.Errorf("failed to compute merge-base %q HEAD: %w", baseRef, err)
-		return res
+		return failOpen(res, fmt.Sprintf("failed to compute merge-base between %q and HEAD", resolvedRef),
+			fmt.Errorf("failed to compute merge-base %q HEAD: %w", resolvedRef, err))
 	}
 	res.MergeBaseSHA = mergeBaseSHA
 
 	if mergeBaseSHA == headSHA {
-		if mode == ModeLocal {
-			wtPaths, wtErr := r.workingTreePaths(ctx)
-			if wtErr != nil {
-				res.Status = StatusFailOpen
-				res.Reason = "failed to inspect local working tree"
-				res.DiffErr = wtErr
-				return res
+		return r.handleMergeBaseIsHead(ctx, res, opts)
+	}
+
+	return r.collectDiff(ctx, res, mode, mergeBaseSHA, headSHA)
+}
+
+func failOpen(res Result, reason string, err error) Result {
+	res.Status = StatusFailOpen
+	res.Reason = reason
+	res.DiffErr = err
+	return res
+}
+
+func ciFullRunReason(defaultBranch string, getEnv func(string) string) (string, bool) {
+	if tag := getEnv("BUILDKITE_TAG"); tag != "" {
+		return fmt.Sprintf("tag build (%s)", tag), true
+	}
+	branch := getEnv("BUILDKITE_BRANCH")
+	pr := getEnv("BUILDKITE_PULL_REQUEST")
+	isPR := pr != "" && pr != "false"
+	if branch != "" && branch == defaultBranch && !isPR {
+		return fmt.Sprintf("default branch build (%s)", branch), true
+	}
+	return "", false
+}
+
+func (r runner) resolveBaseSHA(ctx context.Context, mode Mode, explicitBase, baseRef string) (string, string, error) {
+	sha, err := r.revParse(ctx, baseRef)
+	if err == nil {
+		return baseRef, sha, nil
+	}
+	// In local repos without a configured origin remote, fall back to the local branch name.
+	if mode == ModeLocal && explicitBase == "" {
+		if localRef, ok := strings.CutPrefix(baseRef, "origin/"); ok {
+			if localSHA, localErr := r.revParse(ctx, localRef); localErr == nil {
+				return localRef, localSHA, nil
 			}
-			if len(wtPaths) > 0 {
-				res.Status = StatusDiff
-				res.Reason = fmt.Sprintf("local working-tree changes on %s", baseRef)
-				res.ChangedPaths = wtPaths
-				return res
-			}
-			res.Status = StatusFullRun
-			res.Reason = fmt.Sprintf("HEAD (%s) is an ancestor of %s with clean working tree", shortSHA(headSHA), baseRef)
-			if opts.Shadow {
-				res.ChangedPaths = r.headCommitPaths(ctx)
-			}
+		}
+	}
+	return baseRef, "", fmt.Errorf("failed to resolve base ref %q: %w", baseRef, err)
+}
+
+func (r runner) handleMergeBaseIsHead(ctx context.Context, res Result, opts Options) Result {
+	if res.Mode == ModeLocal {
+		wtPaths, wtErr := r.workingTreePaths(ctx)
+		if wtErr != nil {
+			return failOpen(res, "failed to inspect local working tree", wtErr)
+		}
+		if len(wtPaths) > 0 {
+			res.Status = StatusDiff
+			res.Reason = fmt.Sprintf("local working-tree changes on %s", res.BaseRef)
+			res.ChangedPaths = wtPaths
 			return res
 		}
-
 		res.Status = StatusFullRun
-		res.Reason = fmt.Sprintf("merge-base(%s, HEAD) equals HEAD (%s)", baseRef, shortSHA(headSHA))
+		res.Reason = fmt.Sprintf("HEAD (%s) is an ancestor of %s with clean working tree", shortSHA(res.HeadSHA), res.BaseRef)
 		if opts.Shadow {
 			res.ChangedPaths = r.headCommitPaths(ctx)
 		}
 		return res
 	}
 
+	res.Status = StatusFullRun
+	res.Reason = fmt.Sprintf("merge-base(%s, HEAD) equals HEAD (%s)", res.BaseRef, shortSHA(res.HeadSHA))
+	if opts.Shadow {
+		res.ChangedPaths = r.headCommitPaths(ctx)
+	}
+	return res
+}
+
+func (r runner) collectDiff(ctx context.Context, res Result, mode Mode, mergeBaseSHA, headSHA string) Result {
 	committed, err := r.committedDiff(ctx, mergeBaseSHA, headSHA)
 	if err != nil {
-		res.Status = StatusFailOpen
-		res.Reason = fmt.Sprintf("failed to diff %s..HEAD", shortSHA(mergeBaseSHA))
-		res.DiffErr = err
-		return res
+		return failOpen(res, fmt.Sprintf("failed to diff %s..HEAD", shortSHA(mergeBaseSHA)), err)
 	}
-
 	if mode == ModeCI {
 		res.Status = StatusDiff
 		res.ChangedPaths = dedupeSort(committed)
@@ -213,10 +208,7 @@ func Detect(ctx context.Context, opts Options) Result {
 
 	wtPaths, err := r.workingTreePaths(ctx)
 	if err != nil {
-		res.Status = StatusFailOpen
-		res.Reason = "failed to inspect local working tree"
-		res.DiffErr = err
-		return res
+		return failOpen(res, "failed to inspect local working tree", err)
 	}
 
 	combined := make([]string, 0, len(committed)+len(wtPaths))
@@ -254,7 +246,7 @@ type runner struct {
 
 func (r runner) git(ctx context.Context, args ...string) ([]byte, error) {
 	fullArgs := append([]string{"-c", "core.quotePath=false"}, args...)
-	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	cmd := exec.CommandContext(ctx, "git", fullArgs...) //nolint:gosec // git binary is fixed and arguments are structured ref/diff flags
 	cmd.Dir = r.dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 

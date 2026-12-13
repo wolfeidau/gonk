@@ -74,51 +74,13 @@ func Apply(ctx context.Context, rootDir string, g *graph.Graph, logger *slog.Log
 		return fmt.Errorf("failed to resolve root dir %q: %w", rootDir, err)
 	}
 
-	var manifestDirs []string
-	err = filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, walkErr error) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			name := d.Name()
-			if p != absRoot {
-				if _, skip := skippedDirs[name]; skip || strings.HasPrefix(name, ".") {
-					return filepath.SkipDir
-				}
-			}
-			return nil
-		}
-		if d.Name() == Filename {
-			rel, relErr := filepath.Rel(absRoot, filepath.Dir(p))
-			if relErr != nil {
-				return relErr
-			}
-			manifestDirs = append(manifestDirs, filepath.ToSlash(rel))
-		}
-		return nil
-	})
+	manifestDirs, err := findManifestDirs(ctx, absRoot)
 	if err != nil {
-		return fmt.Errorf("failed to scan manifests in %q: %w", absRoot, err)
+		return err
 	}
 
-	slices.SortFunc(manifestDirs, func(a, b string) int {
-		if a == "." && b != "." {
-			return -1
-		}
-		if b == "." && a != "." {
-			return 1
-		}
-		return strings.Compare(a, b)
-	})
-
 	for _, dir := range manifestDirs {
-		relPath := Filename
-		if dir != "." {
-			relPath = dir + "/" + Filename
-		}
+		relPath := manifestRelPath(dir)
 		fullPath := filepath.Join(absRoot, filepath.FromSlash(relPath))
 		m, err := parseFile(fullPath)
 		if err != nil {
@@ -133,8 +95,64 @@ func Apply(ctx context.Context, rootDir string, g *graph.Graph, logger *slog.Log
 	return nil
 }
 
+func findManifestDirs(ctx context.Context, absRoot string) ([]string, error) {
+	var manifestDirs []string
+	err := filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if p != absRoot && shouldSkipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() == Filename {
+			rel, relErr := filepath.Rel(absRoot, filepath.Dir(p))
+			if relErr != nil {
+				return relErr
+			}
+			manifestDirs = append(manifestDirs, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to scan manifests in %q: %w", absRoot, err)
+	}
+
+	slices.SortFunc(manifestDirs, compareRepoDirs)
+	return manifestDirs, nil
+}
+
+func shouldSkipDir(name string) bool {
+	if _, skip := skippedDirs[name]; skip {
+		return true
+	}
+	return strings.HasPrefix(name, ".")
+}
+
+func compareRepoDirs(a, b string) int {
+	if a == "." && b != "." {
+		return -1
+	}
+	if b == "." && a != "." {
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
+func manifestRelPath(dir string) string {
+	if dir == "." {
+		return Filename
+	}
+	return dir + "/" + Filename
+}
+
 func parseFile(fullPath string) (*Manifest, error) {
-	data, err := os.ReadFile(fullPath)
+	data, err := os.ReadFile(fullPath) //nolint:gosec // manifest path is discovered inside the scanned repository root
 	if err != nil {
 		return nil, err
 	}
@@ -151,92 +169,15 @@ func parseFile(fullPath string) (*Manifest, error) {
 }
 
 func mergeManifest(g *graph.Graph, dir, relPath string, m *Manifest) error {
-	if dir == "." {
-		g.GlobalInputs = appendUnique(g.GlobalInputs, relPath)
-		g.GlobalInputs = appendUnique(g.GlobalInputs, m.GlobalInputs...)
-		g.GlobalExcludes = appendUnique(g.GlobalExcludes, m.GlobalExcludes...)
-	} else if len(m.GlobalInputs) > 0 || len(m.GlobalExcludes) > 0 {
-		return fmt.Errorf("global_inputs and global_excludes are only allowed in the root %s", Filename)
+	if err := mergeGlobalInputs(g, dir, relPath, m); err != nil {
+		return err
 	}
 
-	app := findAppByDir(g, dir)
-	if app != nil {
-		app.Source = "discovered+manifest"
-		app.ManifestPath = relPath
-		if m.Name != "" && m.Name != app.Name {
-			renameApp(g, app, m.Name)
-		}
-		if m.Group != "" {
-			if grp := findGroup(g, app.Name); grp != nil {
-				grp.Label = m.Group
-			}
-		}
-	} else if dir != "." || m.Name != "" {
-		appName := m.Name
-		if appName == "" {
-			appName = path.Base(dir)
-		}
-		app = &graph.App{
-			Name:         appName,
-			Dir:          dir,
-			Kind:         "custom",
-			Source:       "manifest",
-			ManifestPath: relPath,
-		}
-		g.Apps = append(g.Apps, app)
-		groupLabel := m.Group
-		if groupLabel == "" {
-			groupLabel = appName
-		}
-		g.Groups = append(g.Groups, &graph.Group{
-			Key:   appName,
-			Label: groupLabel,
-		})
-	}
+	app := resolveManifestApp(g, dir, relPath, m)
+	applyAppInputs(g, app, dir, relPath, m)
 
-	// Apply app-scoped inputs/excludes and manifest invalidation to existing steps in this app.
-	if app != nil {
-		for _, s := range g.Steps {
-			if s.App != app.Name {
-				continue
-			}
-			if dir != "." {
-				s.Inputs.Include = appendUnique(s.Inputs.Include, relPath)
-			}
-			s.Inputs.Include = appendUnique(s.Inputs.Include, m.AddInputs...)
-			s.Inputs.Exclude = appendUnique(s.Inputs.Exclude, m.ExcludeInputs...)
-		}
-	} else if len(m.AddInputs) > 0 || len(m.ExcludeInputs) > 0 {
-		// Root manifest without a root app: apply add/exclude inputs to root-level custom steps later,
-		// or to all steps if present.
-		g.GlobalInputs = appendUnique(g.GlobalInputs, m.AddInputs...)
-		g.GlobalExcludes = appendUnique(g.GlobalExcludes, m.ExcludeInputs...)
-	}
-
-	stepNames := make([]string, 0, len(m.Steps))
-	for name := range m.Steps {
-		stepNames = append(stepNames, name)
-	}
-	slices.Sort(stepNames)
-
-	// Build a set of known sibling step names so short depends_on entries (e.g. "lint") resolve cleanly.
-	siblingShort := make(map[string]string)
-	if app != nil {
-		prefix := app.Name + "-"
-		for _, s := range g.Steps {
-			if s.App == app.Name && strings.HasPrefix(s.Key, prefix) {
-				siblingShort[strings.TrimPrefix(s.Key, prefix)] = s.Key
-			}
-		}
-		for _, name := range stepNames {
-			if strings.HasPrefix(name, prefix) {
-				siblingShort[strings.TrimPrefix(name, prefix)] = name
-			} else if _, exists := findStep(g, name); !exists {
-				siblingShort[name] = prefix + name
-			}
-		}
-	}
-
+	stepNames := sortedStepNames(m.Steps)
+	siblingShort := buildSiblingShortMap(g, app, stepNames)
 	resolveDependsOn := func(deps []string) []string {
 		out := make([]string, 0, len(deps))
 		for _, d := range deps {
@@ -251,8 +192,7 @@ func mergeManifest(g *graph.Graph, dir, relPath string, m *Manifest) error {
 
 	for _, name := range stepNames {
 		ov := m.Steps[name]
-		existing := findStepForOverride(g, app, name)
-		if existing != nil {
+		if existing := findStepForOverride(g, app, name); existing != nil {
 			applyOverrideToStep(existing, ov, resolveDependsOn)
 			if dir != "." {
 				existing.Inputs.Include = appendUnique(existing.Inputs.Include, relPath)
@@ -260,81 +200,199 @@ func mergeManifest(g *graph.Graph, dir, relPath string, m *Manifest) error {
 			continue
 		}
 
-		// New custom step.
-		if !ov.Disable && strings.TrimSpace(ov.Command) == "" {
-			return fmt.Errorf("custom step %q must define command", name)
-		}
-
-		stepKey := name
-		stepApp := ""
-		stepGroup := ""
-		stepLabel := ov.Label
-		if app != nil {
-			stepApp = app.Name
-			stepGroup = app.Name
-			if !strings.HasPrefix(name, app.Name+"-") {
-				stepKey = app.Name + "-" + name
-			}
-			if stepLabel == "" {
-				stepLabel = app.Name + ": " + name
-			}
-		} else if stepLabel == "" {
-			stepLabel = name
-		}
-
-		stepDir := ov.Dir
-		if stepDir == "" {
-			stepDir = dir
-		}
-
-		var include []string
-		if len(ov.Inputs) > 0 {
-			include = appendUnique(include, ov.Inputs...)
-		} else {
-			include = appendUnique(include, ov.AddInputs...)
-			if app != nil {
-				include = appendUnique(include, m.AddInputs...)
-			}
-		}
-		alwaysRun := false
-		if ov.AlwaysRun != nil {
-			alwaysRun = *ov.AlwaysRun
-		}
-		if !alwaysRun && len(include) == 0 && dir != "." {
-			include = append(include, dir+"/**")
-		}
-		if !alwaysRun && len(include) > 0 && dir != "." {
-			include = appendUnique(include, relPath)
-		}
-
-		var exclude []string
-		if app != nil {
-			exclude = appendUnique(exclude, m.ExcludeInputs...)
-		}
-		exclude = appendUnique(exclude, ov.ExcludeInputs...)
-
-		step := &graph.Step{
-			Key:       stepKey,
-			Label:     stepLabel,
-			App:       stepApp,
-			Group:     stepGroup,
-			Dir:       stepDir,
-			Command:   ov.Command,
-			Env:       maps.Clone(ov.Env),
-			DependsOn: resolveDependsOn(ov.DependsOn),
-			Inputs: graph.Inputs{
-				Include: include,
-				Exclude: exclude,
-			},
-			AlwaysRun: alwaysRun,
-			Disabled:  ov.Disable,
-			Source:    "custom",
-			CI:        buildCIMetadata(nil, ov),
+		step, err := buildCustomStep(app, dir, relPath, name, m, ov, resolveDependsOn)
+		if err != nil {
+			return err
 		}
 		g.Steps = append(g.Steps, step)
 	}
 
 	return nil
+}
+
+func mergeGlobalInputs(g *graph.Graph, dir, relPath string, m *Manifest) error {
+	if dir == "." {
+		g.GlobalInputs = appendUnique(g.GlobalInputs, relPath)
+		g.GlobalInputs = appendUnique(g.GlobalInputs, m.GlobalInputs...)
+		g.GlobalExcludes = appendUnique(g.GlobalExcludes, m.GlobalExcludes...)
+		return nil
+	}
+	if len(m.GlobalInputs) > 0 || len(m.GlobalExcludes) > 0 {
+		return fmt.Errorf("global_inputs and global_excludes are only allowed in the root %s", Filename)
+	}
+	return nil
+}
+
+func resolveManifestApp(g *graph.Graph, dir, relPath string, m *Manifest) *graph.App {
+	app := findAppByDir(g, dir)
+	if app != nil {
+		app.Source = "discovered+manifest"
+		app.ManifestPath = relPath
+		if m.Name != "" && m.Name != app.Name {
+			renameApp(g, app, m.Name)
+		}
+		if m.Group != "" {
+			if grp := findGroup(g, app.Name); grp != nil {
+				grp.Label = m.Group
+			}
+		}
+		return app
+	}
+
+	if dir == "." && m.Name == "" {
+		return nil
+	}
+
+	appName := m.Name
+	if appName == "" {
+		appName = path.Base(dir)
+	}
+	app = &graph.App{
+		Name:         appName,
+		Dir:          dir,
+		Kind:         "custom",
+		Source:       "manifest",
+		ManifestPath: relPath,
+	}
+	g.Apps = append(g.Apps, app)
+	groupLabel := m.Group
+	if groupLabel == "" {
+		groupLabel = appName
+	}
+	g.Groups = append(g.Groups, &graph.Group{
+		Key:   appName,
+		Label: groupLabel,
+	})
+	return app
+}
+
+func applyAppInputs(g *graph.Graph, app *graph.App, dir, relPath string, m *Manifest) {
+	if app != nil {
+		for _, s := range g.Steps {
+			if s.App != app.Name {
+				continue
+			}
+			if dir != "." {
+				s.Inputs.Include = appendUnique(s.Inputs.Include, relPath)
+			}
+			s.Inputs.Include = appendUnique(s.Inputs.Include, m.AddInputs...)
+			s.Inputs.Exclude = appendUnique(s.Inputs.Exclude, m.ExcludeInputs...)
+		}
+		return
+	}
+	g.GlobalInputs = appendUnique(g.GlobalInputs, m.AddInputs...)
+	g.GlobalExcludes = appendUnique(g.GlobalExcludes, m.ExcludeInputs...)
+}
+
+func sortedStepNames(steps map[string]StepOverride) []string {
+	names := make([]string, 0, len(steps))
+	for name := range steps {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func buildSiblingShortMap(g *graph.Graph, app *graph.App, stepNames []string) map[string]string {
+	siblingShort := make(map[string]string)
+	if app == nil {
+		return siblingShort
+	}
+	prefix := app.Name + "-"
+	for _, s := range g.Steps {
+		if s.App == app.Name {
+			if short, ok := strings.CutPrefix(s.Key, prefix); ok {
+				siblingShort[short] = s.Key
+			}
+		}
+	}
+	for _, name := range stepNames {
+		if short, ok := strings.CutPrefix(name, prefix); ok {
+			siblingShort[short] = name
+		} else if _, exists := findStep(g, name); !exists {
+			siblingShort[name] = prefix + name
+		}
+	}
+	return siblingShort
+}
+
+func buildCustomStep(app *graph.App, dir, relPath, name string, m *Manifest, ov StepOverride, resolveDeps func([]string) []string) (*graph.Step, error) {
+	if !ov.Disable && strings.TrimSpace(ov.Command) == "" {
+		return nil, fmt.Errorf("custom step %q must define command", name)
+	}
+
+	stepKey, stepApp, stepGroup, stepLabel := customStepIdentity(app, name, ov.Label)
+	stepDir := ov.Dir
+	if stepDir == "" {
+		stepDir = dir
+	}
+
+	alwaysRun := ov.AlwaysRun != nil && *ov.AlwaysRun
+	include := customStepIncludes(app, dir, relPath, m, ov, alwaysRun)
+	exclude := customStepExcludes(app, m, ov)
+
+	return &graph.Step{
+		Key:       stepKey,
+		Label:     stepLabel,
+		App:       stepApp,
+		Group:     stepGroup,
+		Dir:       stepDir,
+		Command:   ov.Command,
+		Env:       maps.Clone(ov.Env),
+		DependsOn: resolveDeps(ov.DependsOn),
+		Inputs: graph.Inputs{
+			Include: include,
+			Exclude: exclude,
+		},
+		AlwaysRun: alwaysRun,
+		Disabled:  ov.Disable,
+		Source:    "custom",
+		CI:        buildCIMetadata(nil, ov),
+	}, nil
+}
+
+func customStepIdentity(app *graph.App, name, label string) (string, string, string, string) {
+	if app == nil {
+		if label == "" {
+			label = name
+		}
+		return name, "", "", label
+	}
+	stepKey := name
+	if !strings.HasPrefix(name, app.Name+"-") {
+		stepKey = app.Name + "-" + name
+	}
+	if label == "" {
+		label = app.Name + ": " + name
+	}
+	return stepKey, app.Name, app.Name, label
+}
+
+func customStepIncludes(app *graph.App, dir, relPath string, m *Manifest, ov StepOverride, alwaysRun bool) []string {
+	var include []string
+	if len(ov.Inputs) > 0 {
+		include = appendUnique(include, ov.Inputs...)
+	} else {
+		include = appendUnique(include, ov.AddInputs...)
+		if app != nil {
+			include = appendUnique(include, m.AddInputs...)
+		}
+	}
+	if !alwaysRun && len(include) == 0 && dir != "." {
+		include = append(include, dir+"/**")
+	}
+	if !alwaysRun && len(include) > 0 && dir != "." {
+		include = appendUnique(include, relPath)
+	}
+	return include
+}
+
+func customStepExcludes(app *graph.App, m *Manifest, ov StepOverride) []string {
+	var exclude []string
+	if app != nil {
+		exclude = appendUnique(exclude, m.ExcludeInputs...)
+	}
+	return appendUnique(exclude, ov.ExcludeInputs...)
 }
 
 func applyOverrideToStep(s *graph.Step, ov StepOverride, resolveDeps func([]string) []string) {
@@ -486,18 +544,18 @@ func renameApp(g *graph.Graph, app *graph.App, newName string) {
 			if s.Group == oldName {
 				s.Group = newName
 			}
-			if strings.HasPrefix(s.Key, oldPrefix) {
-				s.Key = newPrefix + strings.TrimPrefix(s.Key, oldPrefix)
+			if suffix, ok := strings.CutPrefix(s.Key, oldPrefix); ok {
+				s.Key = newPrefix + suffix
 			}
-			if strings.HasPrefix(s.Label, oldName+": ") {
-				s.Label = newName + ": " + strings.TrimPrefix(s.Label, oldName+": ")
+			if suffix, ok := strings.CutPrefix(s.Label, oldName+": "); ok {
+				s.Label = newName + ": " + suffix
 			}
 		}
 		for i, dep := range s.DependsOn {
 			if dep == oldName {
 				s.DependsOn[i] = newName
-			} else if strings.HasPrefix(dep, oldPrefix) {
-				s.DependsOn[i] = newPrefix + strings.TrimPrefix(dep, oldPrefix)
+			} else if suffix, ok := strings.CutPrefix(dep, oldPrefix); ok {
+				s.DependsOn[i] = newPrefix + suffix
 			}
 		}
 	}

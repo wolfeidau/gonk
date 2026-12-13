@@ -38,7 +38,7 @@ type Decision struct {
 	Disabled        bool     `json:"disabled,omitempty"`
 	Reason          string   `json:"reason"`
 	MatchedPaths    []string `json:"matched_paths,omitempty"`
-	EffectiveInputs Inputs   `json:"effective_inputs,omitempty"`
+	EffectiveInputs Inputs   `json:"effective_inputs,omitzero"`
 }
 
 // ShadowReport captures the would-be change-filtered subset during a shadow run.
@@ -265,128 +265,94 @@ func evaluateFiltered(g *Graph, changedPaths []string, onlySet map[string]struct
 	var warnings []string
 	decisions := make([]Decision, 0, len(g.Steps))
 
-	globalInc, globalIncErr := compileGlobs(g.GlobalInputs)
-	globalExc, globalExcErr := compileGlobs(g.GlobalExcludes)
-	if globalIncErr != nil {
-		warnings = append(warnings, fmt.Sprintf("fail-open on global_inputs: %v", globalIncErr))
-	}
-	if globalExcErr != nil {
-		warnings = append(warnings, fmt.Sprintf("fail-open on global_excludes: %v", globalExcErr))
-	}
+	globalInc, globalExc, globalWarnings, globalErr := compileGlobalGlobs(g)
+	warnings = append(warnings, globalWarnings...)
 
 	for _, s := range g.Steps {
-		eff := effectiveInputs(g, s)
-		if s.Disabled {
-			omitted = append(omitted, s.Clone())
-			decisions = append(decisions, Decision{
-				Key:             s.Key,
-				Label:           s.Label,
-				App:             s.App,
-				Group:           s.Group,
-				Selected:        false,
-				Disabled:        true,
-				Reason:          "disabled by manifest",
-				EffectiveInputs: eff,
-			})
-			continue
+		dec, warn := evaluateStep(g, s, changedPaths, onlySet, globalInc, globalExc, globalErr)
+		if warn != "" {
+			warnings = append(warnings, warn)
 		}
-		if onlySet != nil {
-			if _, ok := onlySet[s.Key]; !ok {
-				omitted = append(omitted, s.Clone())
-				decisions = append(decisions, Decision{
-					Key:             s.Key,
-					Label:           s.Label,
-					App:             s.App,
-					Group:           s.Group,
-					Selected:        false,
-					Reason:          "excluded by --only filter",
-					EffectiveInputs: eff,
-				})
-				continue
-			}
-		}
-
-		if s.AlwaysRun || len(s.Inputs.Include) == 0 {
+		decisions = append(decisions, dec)
+		if dec.Selected {
 			selected = append(selected, s.Clone())
-			decisions = append(decisions, Decision{
-				Key:             s.Key,
-				Label:           s.Label,
-				App:             s.App,
-				Group:           s.Group,
-				Selected:        true,
-				Reason:          "always run (no change filter)",
-				EffectiveInputs: eff,
-			})
-			continue
-		}
-
-		if globalIncErr != nil || globalExcErr != nil {
-			errMsg := globalIncErr
-			if errMsg == nil {
-				errMsg = globalExcErr
-			}
-			selected = append(selected, s.Clone())
-			decisions = append(decisions, Decision{
-				Key:             s.Key,
-				Label:           s.Label,
-				App:             s.App,
-				Group:           s.Group,
-				Selected:        true,
-				Reason:          fmt.Sprintf("fail-open: invalid global glob: %v", errMsg),
-				EffectiveInputs: eff,
-			})
-			continue
-		}
-
-		stepInc, incErr := compileGlobs(s.Inputs.Include)
-		stepExc, excErr := compileGlobs(s.Inputs.Exclude)
-		if incErr != nil || excErr != nil {
-			errMsg := incErr
-			if errMsg == nil {
-				errMsg = excErr
-			}
-			warnings = append(warnings, fmt.Sprintf("fail-open on step %q: %v", s.Key, errMsg))
-			selected = append(selected, s.Clone())
-			decisions = append(decisions, Decision{
-				Key:             s.Key,
-				Label:           s.Label,
-				App:             s.App,
-				Group:           s.Group,
-				Selected:        true,
-				Reason:          fmt.Sprintf("fail-open: invalid glob: %v", errMsg),
-				EffectiveInputs: eff,
-			})
-			continue
-		}
-
-		matched, reason := matchPaths(changedPaths, globalInc, globalExc, stepInc, stepExc)
-		if len(matched) > 0 {
-			selected = append(selected, s.Clone())
-			decisions = append(decisions, Decision{
-				Key:             s.Key,
-				Label:           s.Label,
-				App:             s.App,
-				Group:           s.Group,
-				Selected:        true,
-				Reason:          reason,
-				MatchedPaths:    matched,
-				EffectiveInputs: eff,
-			})
 		} else {
 			omitted = append(omitted, s.Clone())
-			decisions = append(decisions, Decision{
-				Key:             s.Key,
-				Label:           s.Label,
-				App:             s.App,
-				Group:           s.Group,
-				Selected:        false,
-				Reason:          "no changed files matched inputs",
-				EffectiveInputs: eff,
-			})
 		}
 	}
 
 	return selected, omitted, decisions, warnings
+}
+
+func compileGlobalGlobs(g *Graph) ([]compiledGlob, []compiledGlob, []string, error) {
+	var warnings []string
+	globalInc, incErr := compileGlobs(g.GlobalInputs)
+	globalExc, excErr := compileGlobs(g.GlobalExcludes)
+	if incErr != nil {
+		warnings = append(warnings, fmt.Sprintf("fail-open on global_inputs: %v", incErr))
+	}
+	if excErr != nil {
+		warnings = append(warnings, fmt.Sprintf("fail-open on global_excludes: %v", excErr))
+	}
+	globalErr := incErr
+	if globalErr == nil {
+		globalErr = excErr
+	}
+	return globalInc, globalExc, warnings, globalErr
+}
+
+func evaluateStep(g *Graph, s *Step, changedPaths []string, onlySet map[string]struct{}, globalInc, globalExc []compiledGlob, globalErr error) (Decision, string) {
+	dec := Decision{
+		Key:             s.Key,
+		Label:           s.Label,
+		App:             s.App,
+		Group:           s.Group,
+		EffectiveInputs: effectiveInputs(g, s),
+	}
+
+	if s.Disabled {
+		dec.Disabled = true
+		dec.Reason = "disabled by manifest"
+		return dec, ""
+	}
+	if onlySet != nil {
+		if _, ok := onlySet[s.Key]; !ok {
+			dec.Reason = "excluded by --only filter"
+			return dec, ""
+		}
+	}
+	if s.AlwaysRun || len(s.Inputs.Include) == 0 {
+		dec.Selected = true
+		dec.Reason = "always run (no change filter)"
+		return dec, ""
+	}
+	if globalErr != nil {
+		dec.Selected = true
+		dec.Reason = fmt.Sprintf("fail-open: invalid global glob: %v", globalErr)
+		return dec, ""
+	}
+
+	stepInc, incErr := compileGlobs(s.Inputs.Include)
+	stepExc, excErr := compileGlobs(s.Inputs.Exclude)
+	if incErr != nil || excErr != nil {
+		errMsg := incErr
+		if errMsg == nil {
+			errMsg = excErr
+		}
+		dec.Selected = true
+		dec.Reason = fmt.Sprintf("fail-open: invalid glob: %v", errMsg)
+		return dec, fmt.Sprintf("fail-open on step %q: %v", s.Key, errMsg)
+	}
+
+	matched, reason := matchPaths(changedPaths, globalInc, globalExc, stepInc, stepExc)
+	if len(matched) > 0 {
+		dec.Selected = true
+		dec.Reason = reason
+		dec.MatchedPaths = matched
+		return dec, ""
+	}
+	dec.Reason = "no changed files matched inputs"
+	return dec, ""
 }
 
 func buildShadowReport(g *Graph, diff gitdiff.Result, onlySet map[string]struct{}, warnings *[]string) *ShadowReport {
@@ -525,26 +491,35 @@ func dedupeOrder(lists ...[]string) []string {
 // omitted intermediate steps preserve transitive edges to surviving steps and
 // dangling references are cleanly removed.
 func pruneAndAssemble(g *Graph, selectedSteps []*Step) ([]*Step, []*Group) {
-	survivingSteps := make(map[string]struct{}, len(selectedSteps))
+	surviving := make(map[string]struct{}, len(selectedSteps)+len(g.Groups))
 	usedGroups := make(map[string]struct{})
 	for _, s := range selectedSteps {
-		survivingSteps[s.Key] = struct{}{}
+		surviving[s.Key] = struct{}{}
 		if s.Group != "" {
 			usedGroups[s.Group] = struct{}{}
 		}
 	}
 
-	survivingGroups := make(map[string]struct{}, len(usedGroups))
 	var selectedGroups []*Group
 	for _, grp := range g.Groups {
 		if _, ok := usedGroups[grp.Key]; ok {
-			survivingGroups[grp.Key] = struct{}{}
+			surviving[grp.Key] = struct{}{}
 			selectedGroups = append(selectedGroups, grp.Clone())
 		}
 	}
 
-	// Build full dependency lookup over all original steps and groups to resolve
-	// transitive dependencies through omitted nodes.
+	depsByKey := buildDependencyLookup(g)
+	for _, s := range selectedSteps {
+		s.DependsOn = pruneDependencies(s.Key, s.DependsOn, surviving, depsByKey)
+	}
+	for _, grp := range selectedGroups {
+		grp.DependsOn = pruneDependencies(grp.Key, grp.DependsOn, surviving, depsByKey)
+	}
+
+	return selectedSteps, selectedGroups
+}
+
+func buildDependencyLookup(g *Graph) map[string][]string {
 	depsByKey := make(map[string][]string, len(g.Steps)+len(g.Groups))
 	for _, s := range g.Steps {
 		depsByKey[s.Key] = s.DependsOn
@@ -552,55 +527,39 @@ func pruneAndAssemble(g *Graph, selectedSteps []*Step) ([]*Step, []*Group) {
 	for _, grp := range g.Groups {
 		depsByKey[grp.Key] = grp.DependsOn
 	}
+	return depsByKey
+}
 
-	isSurviving := func(key string) bool {
-		if _, ok := survivingSteps[key]; ok {
-			return true
+func pruneDependencies(ownerKey string, rawDeps []string, surviving map[string]struct{}, depsByKey map[string][]string) []string {
+	if len(rawDeps) == 0 {
+		return nil
+	}
+	var result []string
+	added := make(map[string]struct{})
+	visited := map[string]struct{}{ownerKey: {}}
+
+	queue := append([]string(nil), rawDeps...)
+	for len(queue) > 0 {
+		dep := queue[0]
+		queue = queue[1:]
+
+		if _, seen := visited[dep]; seen {
+			continue
 		}
-		_, ok := survivingGroups[key]
-		return ok
-	}
+		visited[dep] = struct{}{}
 
-	pruneDeps := func(ownerKey string, rawDeps []string) []string {
-		if len(rawDeps) == 0 {
-			return nil
+		if _, ok := surviving[dep]; ok {
+			if _, dup := added[dep]; !dup {
+				added[dep] = struct{}{}
+				result = append(result, dep)
+			}
+			continue
 		}
-		var result []string
-		added := make(map[string]struct{})
-		visited := map[string]struct{}{ownerKey: {}}
 
-		queue := append([]string(nil), rawDeps...)
-		for len(queue) > 0 {
-			dep := queue[0]
-			queue = queue[1:]
-
-			if _, seen := visited[dep]; seen {
-				continue
-			}
-			visited[dep] = struct{}{}
-
-			if isSurviving(dep) {
-				if _, ok := added[dep]; !ok {
-					added[dep] = struct{}{}
-					result = append(result, dep)
-				}
-				continue
-			}
-
-			// Omitted node: traverse its own dependencies so ordering is preserved.
-			if next, ok := depsByKey[dep]; ok {
-				queue = append(queue, next...)
-			}
+		// Omitted node: traverse its own dependencies so ordering is preserved.
+		if next, ok := depsByKey[dep]; ok {
+			queue = append(queue, next...)
 		}
-		return result
 	}
-
-	for _, s := range selectedSteps {
-		s.DependsOn = pruneDeps(s.Key, s.DependsOn)
-	}
-	for _, grp := range selectedGroups {
-		grp.DependsOn = pruneDeps(grp.Key, grp.DependsOn)
-	}
-
-	return selectedSteps, selectedGroups
+	return result
 }

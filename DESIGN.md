@@ -8,7 +8,7 @@
 - Low boilerplate with explicit escape hatches: default to conventions for Go, Terraform, and Bun apps, layered with small per-app override manifests rather than one central mega-config.
 - Safe skipping without silent misses: fail open on any git or config ambiguity, default to full runs on `main` and tags, and support shadow-mode telemetry to measure skip accuracy before trusting it.
 - Transparent decisions: every run (and Buildkite annotation) explains the resolved base ref, changed files, and why each step ran or was omitted.
-- Self-contained monorepo: host the `gonk` CLI alongside realistic sample apps (Go, Terraform, Bun), each owning its own local config and `aqua` tool pins.
+- Self-contained monorepo: host the `gonk` CLI alongside realistic sample apps (Go, Terraform, Bun), each owning its own local config and `mise` tool pins (`mise.toml` + `mise.lock`).
 
 ## Non-goals
 
@@ -52,7 +52,7 @@ Conventions only auto-enable read-only, local-safe checks. Anything that mutates
 ### 2. Override manifest (`internal/manifest`)
 
 Each app (and optionally the repo root) may contain a small override manifest (for example `gonk.yaml`) that merges onto the discovered `Graph`:
-- `global_inputs`: paths that invalidate all steps in scope (for example `aqua.yaml`, `aqua-checksums.json`, `.buildkite/**`, and the `gonk` CLI source itself).
+- `global_inputs`: paths that invalidate all steps in scope (for example `mise.toml`, `mise.lock`, `.buildkite/**`, and the `gonk` CLI source itself).
 - `add_inputs` / `exclude_inputs`: cross-cutting triggers (such as `api/**` triggering both Go and Bun apps) or exclusions (such as `**/*.md`).
 - Per-step overrides: `disable: true`, `command`, `env`, `depends_on`, and CI-only metadata (`plugins`, `agents`, `matrix`, `secrets`, `artifact_paths`, `retry`, `concurrency`, `if`).
 - Custom steps: steps with no convention detector (for example Docker image builds or e2e suites).
@@ -97,9 +97,9 @@ gonk/
 │   ├── runner/               # Local DAG step executor
 │   └── emit/                 # Buildkite YAML + <details> annotation generator
 ├── examples/
-│   ├── go-app/               # Lean Go sample (lint, test, goreleaser build, aqua.yaml)
-│   ├── bun-app/              # Bun/TS sample (typecheck, test, build, aqua.yaml)
-│   └── terraform-app/        # Terraform sample (fmt, validate, plan/apply, aqua.yaml)
+│   ├── go-app/               # Lean Go sample (lint, test, goreleaser build, mise.toml)
+│   ├── bun-app/              # Bun/TS sample (typecheck, test, build, mise.toml)
+│   └── terraform-app/        # Terraform sample (fmt, validate, plan/apply, mise.toml)
 └── docs/
     ├── iteration-0-if-changed-teardown.md
     └── iteration-0-dataset.json
@@ -126,15 +126,15 @@ gonk/
 - Add Terraform sample app and detector: `fmt`, `validate`, `tflint`, shared module dependency tracing (`module` `source` paths), opt-in `plan` and gated `apply` with `concurrency: 1` and `concurrency_group`.
 - Add Bun sample app and detector: `typecheck`, `test`, `build`, workspace links, and cross-language `add_inputs` examples.
 
-### Iteration 3: `aqua` standard registry integration
+### Iteration 3: `mise` lockfile and tool-pin integration
 
-- Add per-app `aqua.yaml` and `aqua-checksums.json` pinned to immutable `aquaproj/aqua-registry` tags (no single forced central config).
-- Ensure `aqua.yaml` and `aqua-checksums.json` changes invalidate the owning app's steps automatically.
-- Wire CI bootstrap and caching for `aqua` (`AQUA_ROOT_DIR`, shims on `PATH`, checksum enforcement).
+- Add per-app `mise.toml` and `mise.lock` with pinned tool versions and SHA256 checksums (no single forced central config).
+- Ensure `mise.toml` and `mise.lock` changes invalidate the owning app's steps automatically.
+- Wire CI bootstrap and caching for `mise` (`MISE_DATA_DIR`, shims on `PATH`, locked checksum enforcement).
 
 ### Iteration 4: Buildkite YAML and plugin combinations
 
-- Generate complete Buildkite pipelines with real plugin combinations (local `aqua-cache` and `go-cache` plugins, `go-test-annotate`, matrix builds, secrets, and shadow-mode artifacts).
+- Generate complete Buildkite pipelines with real plugin combinations (local `mise-cache` and `go-cache` plugins, `go-test-annotate`, matrix builds, secrets, and shadow-mode artifacts).
 - Validate emitted YAML automatically through `github.com/buildkite/go-pipeline`, golden fixtures, and `buildkite-agent pipeline upload --dry-run` parity checks.
 - Run `shellcheck` against any local Buildkite plugin hooks included in the repo.
 
@@ -148,11 +148,11 @@ gonk/
 Scoped after Iterations 1 to 5 are proven:
 - Stateless AWS Lambda + API Gateway + private S3 bucket returning `302` redirects to short-lived (30 to 60 second) S3 presigned GET URLs (avoiding Lambda 6 MB and API Gateway 10 MB payload limits for large binaries like `go` and `bun`).
 - JWT authentication: Buildkite OIDC JWTs (`buildkite-agent oidc request-token`) in CI, and local developer OIDC JWTs on laptops, eliminating static S3 credentials on clients.
-- Emulate a custom-host release API compatible with `aqua` (`gitea_release` / `forgejo_release`, verifying `Authorization` header stripping on cross-host redirects) or serve a minimal custom HTTP endpoint.
+- Emulate a custom-host release API compatible with `mise` / `aqua` backends (verifying `Authorization` header stripping on cross-host redirects) or serve a minimal custom HTTP endpoint.
 - Deploy the proxy itself using `examples/terraform-app` so the Terraform sample exercises real infrastructure.
 
 ## Open items deferred to later phases
 
 - Local developer IdP choice for minting Phase 2 proxy JWTs.
 - Whether the Phase 2 S3 bucket hosts internal binaries only or also acts as a pull-through mirror for public GitHub releases.
-- Whether `aqua` talks directly to the Phase 2 proxy via `gitea_release`/`forgejo_release` or through a thin Go downloader wrapper.
+- Whether `mise` talks directly to the Phase 2 proxy via a custom backend URL or through a thin Go downloader wrapper.

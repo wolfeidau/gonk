@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -27,13 +26,8 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
-	goExe := "go"
-	if goroot := runtime.GOROOT(); goroot != "" {
-		goExe = filepath.Join(goroot, "bin", "go")
-	}
-
 	binPath := filepath.Join(tmpDir, "gonk")
-	cmd := exec.Command(goExe, "build", "-o", binPath, ".")
+	cmd := exec.Command("go", "build", "-o", binPath, ".")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to build gonk binary: %v\n%s\n", err, string(out))
 		_ = os.RemoveAll(tmpDir)

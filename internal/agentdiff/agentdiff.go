@@ -9,6 +9,7 @@ package agentdiff
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -103,101 +104,121 @@ func (a *applicator) logf(format string, args ...any) {
 }
 
 func (a *applicator) git(args ...string) ([]byte, error) {
-	cmd := exec.Command("git", args...)
+	cmd := exec.CommandContext(context.Background(), "git", args...) //nolint:gosec // Iteration 0 upstream baseline intentionally runs git with controlled args
 	cmd.Dir = a.dir
 	return cmd.Output()
 }
 
 func (a *applicator) apply(steps pipeline.Steps) {
-stepsLoop:
 	for _, step := range steps {
-		var content map[string]any
-
-		switch st := step.(type) {
-		case *pipeline.GroupStep:
-			a.apply(st.Steps)
-			content = st.RemainingFields
-		case *pipeline.CommandStep:
-			content = st.RemainingFields
-		case *pipeline.TriggerStep:
-			content = st.Contents
-		}
-
+		content := a.stepContent(step)
 		if content == nil {
 			continue
 		}
+		a.applyToStep(content)
+	}
+}
 
-		ifChangedValue := content["if_changed"]
-		delete(content, "if_changed")
+func (a *applicator) stepContent(step pipeline.Step) map[string]any {
+	switch st := step.(type) {
+	case *pipeline.GroupStep:
+		a.apply(st.Steps)
+		return st.RemainingFields
+	case *pipeline.CommandStep:
+		return st.RemainingFields
+	case *pipeline.TriggerStep:
+		return st.Contents
+	default:
+		return nil
+	}
+}
 
-		if ifChangedValue == nil {
-			continue
-		}
+func (a *applicator) applyToStep(content map[string]any) {
+	ifChangedValue := content["if_changed"]
+	delete(content, "if_changed")
 
-		if !a.enabled {
-			continue
-		}
+	if ifChangedValue == nil || !a.enabled {
+		return
+	}
 
-		if !a.gathered {
-			cps, err := a.gatherChangedPaths()
-			if err != nil {
-				a.enabled = false
-				a.disabledOnErr = true
-				a.diffErr = err
-				continue stepsLoop
-			}
-			a.gathered = true
-			a.changedPaths = cps
-		}
+	if !a.ensureGathered() {
+		return
+	}
 
-		var include, exclude []*zzglob.Pattern
-		switch x := ifChangedValue.(type) {
-		case *ordered.MapSA:
-			inclVal, has := x.Get("include")
-			if !has {
-				a.logf("WARN: if_changed mapping missing include key")
-				continue stepsLoop
-			}
-			var err error
-			include, err = parsePatterns(inclVal)
-			if err != nil {
-				a.logf("WARN: parse include patterns: %v", err)
-				continue stepsLoop
-			}
-			exclVal, has := x.Get("exclude")
-			if !has {
-				break
-			}
-			exclude, err = parsePatterns(exclVal)
-			if err != nil {
-				a.logf("WARN: parse exclude patterns: %v", err)
-				continue stepsLoop
-			}
-		default:
-			inc, err := parsePatterns(x)
-			if err != nil {
-				a.logf("WARN: parse patterns: %v", err)
-				continue stepsLoop
-			}
-			include = inc
-		}
+	include, exclude, ok := a.parseIfChanged(ifChangedValue)
+	if !ok {
+		return
+	}
 
-	pathsLoop:
-		for _, cp := range a.changedPaths {
-			for _, g := range exclude {
-				if g.Match(cp) {
-					continue pathsLoop
-				}
-			}
-			for _, g := range include {
-				if g.Match(cp) {
-					continue stepsLoop
-				}
-			}
-		}
-
+	if !matchesAnyPath(a.changedPaths, include, exclude) {
 		content["skip"] = SkippedMsg
 	}
+}
+
+func (a *applicator) ensureGathered() bool {
+	if a.gathered {
+		return true
+	}
+	cps, err := a.gatherChangedPaths()
+	if err != nil {
+		a.enabled = false
+		a.disabledOnErr = true
+		a.diffErr = err
+		return false
+	}
+	a.gathered = true
+	a.changedPaths = cps
+	return true
+}
+
+func (a *applicator) parseIfChanged(value any) ([]*zzglob.Pattern, []*zzglob.Pattern, bool) {
+	x, isMap := value.(*ordered.MapSA)
+	if !isMap {
+		inc, err := parsePatterns(value)
+		if err != nil {
+			a.logf("WARN: parse patterns: %v", err)
+			return nil, nil, false
+		}
+		return inc, nil, true
+	}
+
+	inclVal, has := x.Get("include")
+	if !has {
+		a.logf("WARN: if_changed mapping missing include key")
+		return nil, nil, false
+	}
+	include, err := parsePatterns(inclVal)
+	if err != nil {
+		a.logf("WARN: parse include patterns: %v", err)
+		return nil, nil, false
+	}
+	exclVal, has := x.Get("exclude")
+	if !has {
+		return include, nil, true
+	}
+	exclude, err := parsePatterns(exclVal)
+	if err != nil {
+		a.logf("WARN: parse exclude patterns: %v", err)
+		return nil, nil, false
+	}
+	return include, exclude, true
+}
+
+func matchesAnyPath(changedPaths []string, include, exclude []*zzglob.Pattern) bool {
+pathsLoop:
+	for _, cp := range changedPaths {
+		for _, g := range exclude {
+			if g.Match(cp) {
+				continue pathsLoop
+			}
+		}
+		for _, g := range include {
+			if g.Match(cp) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *applicator) gatherChangedPaths() ([]string, error) {
@@ -208,7 +229,7 @@ func (a *applicator) gatherChangedPaths() ([]string, error) {
 			remote = "origin"
 			refspec = a.diffBase
 		}
-		cmd := exec.Command("git", "fetch", "--", remote, refspec)
+		cmd := exec.CommandContext(context.Background(), "git", "fetch", "--", remote, refspec) //nolint:gosec // Iteration 0 upstream baseline intentionally runs git fetch
 		cmd.Dir = a.dir
 		if out, err := cmd.CombinedOutput(); err != nil {
 			a.fetchErr = fmt.Errorf("git fetch -- %s %s: %w (%s)", remote, refspec, err, strings.TrimSpace(string(out)))

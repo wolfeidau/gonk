@@ -47,7 +47,7 @@ type Step struct {
 	Command   string            `json:"command"`
 	Env       map[string]string `json:"env,omitempty"`
 	DependsOn []string          `json:"depends_on,omitempty"`
-	Inputs    Inputs            `json:"inputs,omitempty"`
+	Inputs    Inputs            `json:"inputs,omitzero"`
 	AlwaysRun bool              `json:"always_run,omitempty"`
 	Disabled  bool              `json:"disabled,omitempty"`
 	Source    string            `json:"source,omitempty"`

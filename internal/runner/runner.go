@@ -44,175 +44,201 @@ func Run(ctx context.Context, steps []*graph.Step, opts Options) ([]StepResult, 
 	if len(steps) == 0 {
 		return nil, nil
 	}
-
 	if _, err := graph.TopoOrder(steps); err != nil {
 		return nil, err
 	}
 
-	concurrency := opts.Concurrency
-	if concurrency <= 0 {
-		concurrency = min(runtime.NumCPU(), 4)
-		if concurrency < 1 {
-			concurrency = 1
-		}
+	s := newScheduler(steps, normalizeOptions(opts))
+	return s.execute(ctx)
+}
+
+func normalizeOptions(opts Options) Options {
+	if opts.Concurrency <= 0 {
+		opts.Concurrency = max(min(runtime.NumCPU(), 4), 1)
 	}
-	stdout := opts.Stdout
-	if stdout == nil {
-		stdout = io.Discard
+	if opts.Stdout == nil {
+		opts.Stdout = io.Discard
 	}
-	stderr := opts.Stderr
-	if stderr == nil {
-		stderr = io.Discard
+	if opts.Stderr == nil {
+		opts.Stderr = io.Discard
 	}
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+	return opts
+}
+
+type completion struct {
+	key      string
+	duration time.Duration
+	err      error
+}
+
+type scheduler struct {
+	steps         []*graph.Step
+	opts          Options
+	byKey         map[string]*graph.Step
+	indexByKey    map[string]int
+	remainingDeps map[string]int
+	dependents    map[string][]string
+	ready         []string
+	results       []StepResult
+	depFailed     map[string]bool
+	doneCh        chan completion
+	outMu         sync.Mutex
+	running       int
+	completed     int
+	aborted       bool
+	errs          []error
+}
+
+func newScheduler(steps []*graph.Step, opts Options) *scheduler {
+	s := &scheduler{
+		steps:         steps,
+		opts:          opts,
+		byKey:         make(map[string]*graph.Step, len(steps)),
+		indexByKey:    make(map[string]int, len(steps)),
+		remainingDeps: make(map[string]int, len(steps)),
+		dependents:    make(map[string][]string, len(steps)),
+		results:       make([]StepResult, len(steps)),
+		depFailed:     make(map[string]bool, len(steps)),
+		doneCh:        make(chan completion, len(steps)),
 	}
 
-	byKey := make(map[string]*graph.Step, len(steps))
-	indexByKey := make(map[string]int, len(steps))
 	groupMembers := make(map[string][]string)
-	for i, s := range steps {
-		byKey[s.Key] = s
-		indexByKey[s.Key] = i
-		if s.Group != "" {
-			groupMembers[s.Group] = append(groupMembers[s.Group], s.Key)
+	for i, step := range steps {
+		s.byKey[step.Key] = step
+		s.indexByKey[step.Key] = i
+		s.results[i] = StepResult{Key: step.Key, Label: step.Label}
+		if step.Group != "" {
+			groupMembers[step.Group] = append(groupMembers[step.Group], step.Key)
 		}
 	}
 
-	remainingDeps := make(map[string]int, len(steps))
-	dependents := make(map[string][]string, len(steps))
-	for _, s := range steps {
-		seen := make(map[string]struct{})
-		for _, dep := range s.DependsOn {
-			var expanded []string
-			if _, ok := byKey[dep]; ok {
-				expanded = []string{dep}
-			} else if members, ok := groupMembers[dep]; ok {
-				expanded = members
+	for _, step := range steps {
+		s.registerDeps(step, groupMembers)
+	}
+	for _, step := range steps {
+		if s.remainingDeps[step.Key] == 0 {
+			s.ready = append(s.ready, step.Key)
+		}
+	}
+	return s
+}
+
+func (s *scheduler) registerDeps(step *graph.Step, groupMembers map[string][]string) {
+	seen := make(map[string]struct{})
+	for _, dep := range step.DependsOn {
+		expanded := s.expandDep(dep, groupMembers)
+		for _, d := range expanded {
+			if _, dup := seen[d]; dup {
+				continue
 			}
-			for _, d := range expanded {
-				if _, dup := seen[d]; dup {
-					continue
-				}
-				seen[d] = struct{}{}
-				remainingDeps[s.Key]++
-				dependents[d] = append(dependents[d], s.Key)
-			}
+			seen[d] = struct{}{}
+			s.remainingDeps[step.Key]++
+			s.dependents[d] = append(s.dependents[d], step.Key)
 		}
 	}
+}
 
-	var ready []string
-	for _, s := range steps {
-		if remainingDeps[s.Key] == 0 {
-			ready = append(ready, s.Key)
-		}
+func (s *scheduler) expandDep(dep string, groupMembers map[string][]string) []string {
+	if _, ok := s.byKey[dep]; ok {
+		return []string{dep}
 	}
+	return groupMembers[dep]
+}
 
+func (s *scheduler) execute(ctx context.Context) ([]StepResult, error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	var outMu sync.Mutex
-	results := make([]StepResult, len(steps))
-	for i, s := range steps {
-		results[i] = StepResult{Key: s.Key, Label: s.Label}
-	}
-
-	type completion struct {
-		key      string
-		duration time.Duration
-		err      error
-	}
-
-	doneCh := make(chan completion, len(steps))
-	running := 0
-	completed := 0
-	depFailed := make(map[string]bool, len(steps))
-	var errs []error
-	aborted := false
-
-	launch := func(key string) {
-		step := byKey[key]
-		running++
-		logger.Info("starting step", "key", step.Key, "dir", step.Dir, "command", step.Command)
-		go func() {
-			start := time.Now()
-			err := execStep(runCtx, opts.RootDir, step, opts.Env, stdout, stderr, &outMu)
-			doneCh <- completion{
-				key:      step.Key,
-				duration: time.Since(start),
-				err:      err,
-			}
-		}()
-	}
-
-	skipStep := func(key string) {
-		idx := indexByKey[key]
-		results[idx].Skipped = true
-		completed++
-		for _, next := range dependents[key] {
-			depFailed[next] = true
-			remainingDeps[next]--
-			if remainingDeps[next] == 0 {
-				ready = append(ready, next)
-			}
-		}
-	}
-
-	for completed < len(steps) {
-		slices.SortFunc(ready, func(a, b string) int {
-			return indexByKey[a] - indexByKey[b]
-		})
-
-		for len(ready) > 0 && running < concurrency {
-			key := ready[0]
-			ready = ready[1:]
-			if depFailed[key] || aborted || runCtx.Err() != nil {
-				skipStep(key)
-				continue
-			}
-			launch(key)
-		}
-
-		if running == 0 {
+	for s.completed < len(s.steps) {
+		s.dispatchReady(runCtx)
+		if s.running == 0 {
 			break
 		}
-
-		c := <-doneCh
-		running--
-		completed++
-
-		idx := indexByKey[c.key]
-		results[idx].Duration = c.duration
-		results[idx].Err = c.err
-
-		if c.err != nil {
-			logger.Error("step failed", "key", c.key, "duration", c.duration, "err", c.err)
-			errs = append(errs, fmt.Errorf("step %q failed: %w", c.key, c.err))
-			if !opts.KeepGoing {
-				aborted = true
-				cancel()
-			}
-			for _, next := range dependents[c.key] {
-				depFailed[next] = true
-			}
-		} else {
-			logger.Info("step passed", "key", c.key, "duration", c.duration)
-		}
-
-		for _, next := range dependents[c.key] {
-			remainingDeps[next]--
-			if remainingDeps[next] == 0 {
-				ready = append(ready, next)
-			}
-		}
+		s.handleCompletion(<-s.doneCh, cancel)
 	}
 
-	return results, errors.Join(errs...)
+	return s.results, errors.Join(s.errs...)
+}
+
+func (s *scheduler) dispatchReady(runCtx context.Context) {
+	slices.SortFunc(s.ready, func(a, b string) int {
+		return s.indexByKey[a] - s.indexByKey[b]
+	})
+
+	for len(s.ready) > 0 && s.running < s.opts.Concurrency {
+		key := s.ready[0]
+		s.ready = s.ready[1:]
+		if s.depFailed[key] || s.aborted || runCtx.Err() != nil {
+			s.skipStep(key)
+			continue
+		}
+		s.launch(runCtx, key)
+	}
+}
+
+func (s *scheduler) launch(runCtx context.Context, key string) {
+	step := s.byKey[key]
+	s.running++
+	s.opts.Logger.Info("starting step", "key", step.Key, "dir", step.Dir, "command", step.Command)
+	go func() {
+		start := time.Now()
+		err := execStep(runCtx, s.opts.RootDir, step, s.opts.Env, s.opts.Stdout, s.opts.Stderr, &s.outMu)
+		s.doneCh <- completion{
+			key:      step.Key,
+			duration: time.Since(start),
+			err:      err,
+		}
+	}()
+}
+
+func (s *scheduler) skipStep(key string) {
+	s.results[s.indexByKey[key]].Skipped = true
+	s.completed++
+	for _, next := range s.dependents[key] {
+		s.depFailed[next] = true
+		s.decrementDep(next)
+	}
+}
+
+func (s *scheduler) handleCompletion(c completion, cancel context.CancelFunc) {
+	s.running--
+	s.completed++
+
+	idx := s.indexByKey[c.key]
+	s.results[idx].Duration = c.duration
+	s.results[idx].Err = c.err
+
+	if c.err != nil {
+		s.opts.Logger.Error("step failed", "key", c.key, "duration", c.duration, "err", c.err)
+		s.errs = append(s.errs, fmt.Errorf("step %q failed: %w", c.key, c.err))
+		if !s.opts.KeepGoing {
+			s.aborted = true
+			cancel()
+		}
+		for _, next := range s.dependents[c.key] {
+			s.depFailed[next] = true
+		}
+	} else {
+		s.opts.Logger.Info("step passed", "key", c.key, "duration", c.duration)
+	}
+
+	for _, next := range s.dependents[c.key] {
+		s.decrementDep(next)
+	}
+}
+
+func (s *scheduler) decrementDep(key string) {
+	s.remainingDeps[key]--
+	if s.remainingDeps[key] == 0 {
+		s.ready = append(s.ready, key)
+	}
 }
 
 func execStep(ctx context.Context, rootDir string, step *graph.Step, baseEnv []string, stdout, stderr io.Writer, mu *sync.Mutex) error {
-	cmd := exec.CommandContext(ctx, "sh", "-c", step.Command)
+	cmd := exec.CommandContext(ctx, "sh", "-c", step.Command) //nolint:gosec // local build runner intentionally executes configured step commands
 	if step.Dir != "" && step.Dir != "." {
 		cmd.Dir = filepath.Join(rootDir, filepath.FromSlash(step.Dir))
 	} else {

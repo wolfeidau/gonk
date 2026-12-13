@@ -16,6 +16,7 @@ Before finishing, after your last edit:
 
 ```sh
 go vet ./... && go test -race -count=1 ./...
+golangci-lint run ./...
 go mod tidy -diff
 ```
 
@@ -25,10 +26,9 @@ When a compiled `buildkite-agent` binary is available, verify Iteration 0 parity
 BUILDKITE_AGENT_BIN=/path/to/buildkite-agent go test -v -count=1 ./internal/agentdiff
 ```
 
-Once `golangci-lint`, `aqua`, or local Buildkite plugin shell hooks are added in later iterations, also run:
+Once local Buildkite plugin shell hooks are added in later iterations, also run:
 
 ```sh
-golangci-lint run ./...
 shellcheck .buildkite/plugins/*/hooks/*
 ```
 
