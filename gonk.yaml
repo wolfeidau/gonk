@@ -39,8 +39,9 @@ steps:
           name: go_test
 
   build:
-    label: ":go: build"
-    command: "go build ./..."
+    label: ":goreleaser: snapshot"
+    agents:
+      queue: linux-small
     retry:
       automatic:
         - exit_status: 75

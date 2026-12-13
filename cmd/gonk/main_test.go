@@ -296,10 +296,14 @@ func TestCLIEmitDocsOnlyNoOp(t *testing.T) {
 func TestCLIErrorCasesAndHelp(t *testing.T) {
 	dir := t.TempDir()
 
-	// Help exits 0.
+	// Help and version exit 0.
 	stdout, _, err := runGonk(t, dir, nil, "help")
 	require.NoError(t, err)
 	require.Contains(t, stdout, "Usage: gonk <command> [flags]")
+
+	verOut, _, err := runGonk(t, dir, nil, "version")
+	require.NoError(t, err)
+	require.Contains(t, verOut, "gonk dev")
 
 	// Missing subcommand exits non-zero.
 	_, _, err = runGonk(t, dir, nil)
