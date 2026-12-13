@@ -2,7 +2,9 @@
 
 `gonk` is a local-first build runner and dynamic Buildkite pipeline generator for Go, Terraform, and Bun repositories.
 
-One binary discovers build, lint, and test targets from repository conventions plus small per-app `gonk.yaml` overrides, detects changed files safely via Git, and runs the same task graph locally (`gonk run`) or on Buildkite (`gonk emit`).
+- Discovers targets and builds a `depends_on` task graph: scans `go.mod`, `*.tf`, and `package.json` (`bun.lock`), traces local module/workspace dependencies and per-app `mise.toml` tool pins, and merges small per-app `gonk.yaml` overrides.
+- Runs conditional execution without silent skips: applies `if_changed`-style glob matching (`zzglob`) over a fixed Git diff engine (`--no-renames`, `-c core.quotePath=false -z`, explicit base-ref fetch, full runs on `main`/tags/rebuilds, fail-open on ambiguity, and shadow mode).
+- Executes the same graph locally and on Buildkite: `gonk run` runs selected steps locally in `depends_on` order (ignoring CI-only plugins, queues, and secrets), while `gonk emit` omits unmatched steps, prunes dangling `depends_on` edges, posts a collapsible `<details>` annotation, and pipes valid Buildkite YAML into `buildkite-agent pipeline upload --no-interpolation`.
 
 ```sh
 gonk plan --explain
