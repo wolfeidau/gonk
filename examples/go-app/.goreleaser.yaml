@@ -1,0 +1,25 @@
+version: 2
+
+project_name: go-app
+
+builds:
+  - id: go-app
+    main: .
+    binary: go-app
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - formats: [tar.gz]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  disable: true

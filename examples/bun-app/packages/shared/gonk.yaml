@@ -1,0 +1,8 @@
+steps:
+  test:
+    retry:
+      automatic:
+        - exit_status: 75
+          limit: 2
+    plugins:
+      - ./.buildkite/plugins/mise-cache: ~

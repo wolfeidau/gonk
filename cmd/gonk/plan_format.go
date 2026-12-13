@@ -59,13 +59,7 @@ func writePlanExplainMeta(b *strings.Builder, plan *graph.Plan) {
 		b.WriteString("  (none)\n")
 	} else {
 		for _, app := range plan.Apps {
-			if app.ManifestPath != "" {
-				fmt.Fprintf(b, "  - %s (kind=%s, dir=%s, source=%s, manifest=%s)\n",
-					app.Name, app.Kind, app.Dir, app.Source, app.ManifestPath)
-			} else {
-				fmt.Fprintf(b, "  - %s (kind=%s, dir=%s, source=%s)\n",
-					app.Name, app.Kind, app.Dir, app.Source)
-			}
+			writeAppExplainLine(b, app)
 		}
 	}
 
@@ -75,6 +69,21 @@ func writePlanExplainMeta(b *strings.Builder, plan *graph.Plan) {
 	if len(plan.GlobalExcludes) > 0 {
 		fmt.Fprintf(b, "Global excludes: %s\n", strings.Join(plan.GlobalExcludes, ", "))
 	}
+}
+
+func writeAppExplainLine(b *strings.Builder, app *graph.App) {
+	parts := []string{
+		"kind=" + app.Kind,
+		"dir=" + app.Dir,
+		"source=" + app.Source,
+	}
+	if app.ManifestPath != "" {
+		parts = append(parts, "manifest="+app.ManifestPath)
+	}
+	if len(app.Dependencies) > 0 {
+		parts = append(parts, "deps="+strings.Join(app.Dependencies, ","))
+	}
+	fmt.Fprintf(b, "  - %s (%s)\n", app.Name, strings.Join(parts, ", "))
 }
 
 func writeChangedFiles(b *strings.Builder, paths []string) {

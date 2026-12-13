@@ -190,6 +190,8 @@ func mergeManifest(g *graph.Graph, dir, relPath string, m *Manifest) error {
 		return out
 	}
 
+	appBaseInc, appBaseExc := appConventionInputs(g, app)
+
 	for _, name := range stepNames {
 		ov := m.Steps[name]
 		if existing := findStepForOverride(g, app, name); existing != nil {
@@ -200,7 +202,7 @@ func mergeManifest(g *graph.Graph, dir, relPath string, m *Manifest) error {
 			continue
 		}
 
-		step, err := buildCustomStep(app, dir, relPath, name, m, ov, resolveDependsOn)
+		step, err := buildCustomStep(app, dir, relPath, name, m, ov, appBaseInc, appBaseExc, resolveDependsOn)
 		if err != nil {
 			return err
 		}
@@ -316,7 +318,19 @@ func buildSiblingShortMap(g *graph.Graph, app *graph.App, stepNames []string) ma
 	return siblingShort
 }
 
-func buildCustomStep(app *graph.App, dir, relPath, name string, m *Manifest, ov StepOverride, resolveDeps func([]string) []string) (*graph.Step, error) {
+func appConventionInputs(g *graph.Graph, app *graph.App) ([]string, []string) {
+	if app == nil {
+		return nil, nil
+	}
+	for _, s := range g.Steps {
+		if s.App == app.Name && len(s.Inputs.Include) > 0 {
+			return slices.Clone(s.Inputs.Include), slices.Clone(s.Inputs.Exclude)
+		}
+	}
+	return nil, nil
+}
+
+func buildCustomStep(app *graph.App, dir, relPath, name string, m *Manifest, ov StepOverride, appBaseInc, appBaseExc []string, resolveDeps func([]string) []string) (*graph.Step, error) {
 	if !ov.Disable && strings.TrimSpace(ov.Command) == "" {
 		return nil, fmt.Errorf("custom step %q must define command", name)
 	}
@@ -328,8 +342,8 @@ func buildCustomStep(app *graph.App, dir, relPath, name string, m *Manifest, ov 
 	}
 
 	alwaysRun := ov.AlwaysRun != nil && *ov.AlwaysRun
-	include := customStepIncludes(app, dir, relPath, m, ov, alwaysRun)
-	exclude := customStepExcludes(app, m, ov)
+	include := customStepIncludes(app, dir, relPath, m, ov, appBaseInc, alwaysRun)
+	exclude := customStepExcludes(app, m, ov, appBaseExc)
 
 	return &graph.Step{
 		Key:       stepKey,
@@ -368,11 +382,13 @@ func customStepIdentity(app *graph.App, name, label string) (string, string, str
 	return stepKey, app.Name, app.Name, label
 }
 
-func customStepIncludes(app *graph.App, dir, relPath string, m *Manifest, ov StepOverride, alwaysRun bool) []string {
+func customStepIncludes(app *graph.App, dir, relPath string, m *Manifest, ov StepOverride, appBaseInc []string, alwaysRun bool) []string {
 	var include []string
 	if len(ov.Inputs) > 0 {
 		include = appendUnique(include, ov.Inputs...)
 	} else {
+		// Custom steps inside a discovered app inherit its watched inputs (including traced deps).
+		include = appendUnique(include, appBaseInc...)
 		include = appendUnique(include, ov.AddInputs...)
 		if app != nil {
 			include = appendUnique(include, m.AddInputs...)
@@ -387,8 +403,9 @@ func customStepIncludes(app *graph.App, dir, relPath string, m *Manifest, ov Ste
 	return include
 }
 
-func customStepExcludes(app *graph.App, m *Manifest, ov StepOverride) []string {
+func customStepExcludes(app *graph.App, m *Manifest, ov StepOverride, appBaseExc []string) []string {
 	var exclude []string
+	exclude = appendUnique(exclude, appBaseExc...)
 	if app != nil {
 		exclude = appendUnique(exclude, m.ExcludeInputs...)
 	}
