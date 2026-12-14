@@ -47,7 +47,14 @@ func runGonk(t *testing.T, dir string, extraEnv map[string]string, args ...strin
 
 	var env []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "BUILDKITE_") || kv == "BUILDKITE=true" || strings.HasPrefix(kv, "GONK_") || strings.HasPrefix(kv, "HOME=") {
+		if strings.HasPrefix(kv, "BUILDKITE_") ||
+			kv == "BUILDKITE=true" ||
+			strings.HasPrefix(kv, "GONK_") ||
+			strings.HasPrefix(kv, "HOME=") ||
+			strings.HasPrefix(kv, "NO_COLOR=") ||
+			strings.HasPrefix(kv, "FORCE_COLOR=") ||
+			strings.HasPrefix(kv, "CLICOLOR_FORCE=") ||
+			strings.HasPrefix(kv, "TERM=") {
 			continue
 		}
 		env = append(env, kv)
@@ -500,4 +507,101 @@ func TestCLIEmitEnvVarsAnnotateAndDefaultBranchShadow(t *testing.T) {
 	_, stderr, err = runGonk(t, checkout, map[string]string{"GONK_ANNOTATE": "maybe"}, "emit")
 	require.Error(t, err)
 	require.Contains(t, stderr, "GONK_ANNOTATE")
+}
+
+func TestCLIBannerOutputAndSuppression(t *testing.T) {
+	_, checkout := setupTwoGoAppsRepo(t)
+	bannerMarker := "local-first build runner & pipeline generator"
+
+	// emit writes plain banner (no ANSI escapes when piped/non-TTY) to stderr while keeping stdout pure Buildkite YAML.
+	yamlOut, stderr, err := runGonk(t, checkout, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "emit")
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.Contains(t, stderr, bannerMarker)
+	require.Contains(t, stderr, "[>_]")
+	require.Contains(t, stderr, "o--o--o>")
+	require.NotContains(t, stderr, "\x1b[")
+	require.NotContains(t, yamlOut, bannerMarker)
+	parsed, err := pipeline.Parse(strings.NewReader(yamlOut))
+	require.NoError(t, err)
+	require.Len(t, parsed.Steps, 1)
+
+	// Under BUILDKITE=true, banner uses ANSI color on stderr while stdout remains pure YAML.
+	bkYAML, bkStderr, err := runGonk(t, checkout, map[string]string{
+		"BUILDKITE":                          "true",
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "emit")
+	require.NoError(t, err, "stderr=%s", bkStderr)
+	require.Contains(t, bkStderr, bannerMarker)
+	require.Contains(t, bkStderr, "\x1b[")
+	require.NotContains(t, bkYAML, "\x1b[")
+	_, err = pipeline.Parse(strings.NewReader(bkYAML))
+	require.NoError(t, err)
+
+	// NO_COLOR disables ANSI escapes even under BUILDKITE=true.
+	_, noColorStderr, err := runGonk(t, checkout, map[string]string{
+		"BUILDKITE":                          "true",
+		"NO_COLOR":                           "1",
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "emit")
+	require.NoError(t, err, "stderr=%s", noColorStderr)
+	require.Contains(t, noColorStderr, bannerMarker)
+	require.NotContains(t, noColorStderr, "\x1b[")
+
+	// plan --json writes banner to stderr while keeping stdout pure JSON.
+	jsonOut, stderr, err := runGonk(t, checkout, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "plan", "--mode", "ci", "--json")
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.Contains(t, stderr, bannerMarker)
+	require.NotContains(t, jsonOut, bannerMarker)
+	var plan graph.Plan
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &plan))
+
+	// run writes banner to stderr.
+	_, stderr, err = runGonk(t, checkout, nil, "run", "--base", "origin/main", "--only", "alpha-lint")
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.Contains(t, stderr, bannerMarker)
+
+	// --no-banner suppresses banner on stderr.
+	_, stderr, err = runGonk(t, checkout, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+	}, "emit", "--no-banner")
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.NotContains(t, stderr, bannerMarker)
+
+	// GONK_NO_BANNER=true suppresses banner, and --no-banner=false overrides it.
+	_, stderr, err = runGonk(t, checkout, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+		"GONK_NO_BANNER":                     "true",
+	}, "emit")
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.NotContains(t, stderr, bannerMarker)
+
+	_, stderr, err = runGonk(t, checkout, map[string]string{
+		"BUILDKITE_PULL_REQUEST_BASE_BRANCH": "main",
+		"GONK_NO_BANNER":                     "true",
+	}, "emit", "--no-banner=false")
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.Contains(t, stderr, bannerMarker)
+
+	// help prints banner unless GONK_NO_BANNER=true; version never prints banner.
+	helpOut, _, err := runGonk(t, checkout, nil, "help")
+	require.NoError(t, err)
+	require.Contains(t, helpOut, bannerMarker)
+
+	helpQuiet, _, err := runGonk(t, checkout, map[string]string{"GONK_NO_BANNER": "true"}, "help")
+	require.NoError(t, err)
+	require.NotContains(t, helpQuiet, bannerMarker)
+
+	verOut, verErr, err := runGonk(t, checkout, nil, "version")
+	require.NoError(t, err)
+	require.NotContains(t, verOut, bannerMarker)
+	require.NotContains(t, verErr, bannerMarker)
+
+	// Invalid GONK_NO_BANNER fails fast with a descriptive error.
+	_, stderr, err = runGonk(t, checkout, map[string]string{"GONK_NO_BANNER": "maybe"}, "emit")
+	require.Error(t, err)
+	require.Contains(t, stderr, "GONK_NO_BANNER")
 }
