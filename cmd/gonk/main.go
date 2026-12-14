@@ -72,6 +72,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 }
 
 func printUsage(w io.Writer) {
+	if noBanner, err := envBool("GONK_NO_BANNER"); err == nil && !noBanner {
+		printBanner(w)
+	}
 	_, _ = fmt.Fprint(w, `Usage: gonk <command> [flags]
 
 Commands:
@@ -93,6 +96,7 @@ type commonFlags struct {
 	shadow    shadowMode
 	only      stringSliceFlag
 	verbose   bool
+	noBanner  bool
 }
 
 func registerCommonFlags(fs *flag.FlagSet, defaultMode string) (*commonFlags, error) {
@@ -112,6 +116,10 @@ func registerCommonFlags(fs *flag.FlagSet, defaultMode string) (*commonFlags, er
 	if err != nil {
 		return nil, err
 	}
+	noBanner, err := envBool("GONK_NO_BANNER")
+	if err != nil {
+		return nil, err
+	}
 
 	c := &commonFlags{shadow: shadow}
 	if onlyEnv := os.Getenv("GONK_ONLY"); onlyEnv != "" {
@@ -126,7 +134,14 @@ func registerCommonFlags(fs *flag.FlagSet, defaultMode string) (*commonFlags, er
 	fs.Var(&c.shadow, "shadow", "Shadow mode: false, true, or default-branch (env: GONK_SHADOW)")
 	fs.Var(&c.only, "only", "Limit execution to specific step keys or app names (env: GONK_ONLY)")
 	fs.BoolVar(&c.verbose, "verbose", verbose, "Enable debug logging to stderr (env: GONK_VERBOSE)")
+	fs.BoolVar(&c.noBanner, "no-banner", noBanner, "Disable ASCII banner output on stderr (env: GONK_NO_BANNER)")
 	return c, nil
+}
+
+func (c *commonFlags) maybePrintBanner(stderr io.Writer) {
+	if !c.noBanner {
+		printBanner(stderr)
+	}
 }
 
 func (c *commonFlags) logger(stderr io.Writer) *slog.Logger {
@@ -202,6 +217,8 @@ func runPlan(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 
+	c.maybePrintBanner(stderr)
+
 	logger := c.logger(stderr)
 	plan, err := resolvePlan(ctx, c, logger)
 	if err != nil {
@@ -242,6 +259,8 @@ func runExec(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+
+	c.maybePrintBanner(stderr)
 
 	logger := c.logger(stderr)
 	plan, err := resolvePlan(ctx, c, logger)
@@ -332,6 +351,8 @@ func runEmit(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if e.shadowOut != "" && !c.shadow.enabled() {
 		return fmt.Errorf("--shadow-out requires --shadow")
 	}
+
+	c.maybePrintBanner(stderr)
 
 	logger := c.logger(stderr)
 	plan, err := resolvePlan(ctx, c, logger)

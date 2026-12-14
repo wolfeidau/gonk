@@ -208,6 +208,7 @@ Common flags and environment variables (CLI flags override `GONK_*` env vars):
 - `--shadow[=false|true|default-branch]` / `GONK_SHADOW`: run the full pipeline while recording the would-be change-filtered subset (`default-branch` activates on `BUILDKITE_PIPELINE_DEFAULT_BRANCH` and tags)
 - `--only <keys>` / `GONK_ONLY`: limit execution to specific app names or step keys (comma-separated or repeatable)
 - `--verbose` / `GONK_VERBOSE`: enable debug logs on stderr (stdout stays clean for piping)
+- `--no-banner` / `GONK_NO_BANNER`: disable the ASCII banner on stderr (color is auto-enabled on TTYs and Buildkite, and respects `NO_COLOR`)
 
 Additional `gonk emit` options:
 
