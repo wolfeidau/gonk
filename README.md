@@ -1,3 +1,5 @@
+![gonk: local-first build runner and dynamic Buildkite pipeline generator](docs/images/gonk-header.jpg)
+
 # gonk
 
 `gonk` is a local-first build runner and dynamic Buildkite pipeline generator for Go, Terraform, and Bun repositories.
