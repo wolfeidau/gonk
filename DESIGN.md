@@ -125,12 +125,27 @@ gonk/
 - [x] Buildkite YAML fidelity and parity verification: added golden YAML/annotation/shadow fixtures under `internal/emit/testdata/`, canonical `matrix` and `secrets` emission, live `buildkite-agent pipeline upload --dry-run` parity tests, and `shellcheck` verification on scripts and plugin hooks.
 - [x] Documentation and release pipeline: shipped user-focused [README.md](README.md), [docs/shadow-mode-rollout.md](docs/shadow-mode-rollout.md), [install.sh](install.sh), `.goreleaser.yaml`, and tag-only Buildkite release pipeline (`release_build` -> `slsa_attest` -> `publish_release`) verified with `v0.1.0`.
 
-### Phase 2 (Planned): Private S3-backed release proxy
+### Planned: Path simulation and read-only MCP server
+
+- [ ] Synthetic changed-path simulation (`--changed-path`): add `gitdiff.Simulate(paths)` (normalizing repo-relative POSIX paths, rejecting empty/absolute/`..` escapes, and deduplicating/sorting) and wire a repeatable `--changed-path` flag so users can test `gonk.yaml` input globs and dependency tracing without editing files or creating commits. Reject conflicting git flags (`--all`, `--base`, `--fetch-base`, `--shadow`) when simulating.
+- [ ] Read-only MCP stdio server (`gonk mcp`): add `internal/mcp` using the official pinned Go MCP SDK (`github.com/modelcontextprotocol/go-sdk/mcp`) over stdio with banner suppressed and all logs directed to stderr. Expose three strictly read-only tools (`ReadOnlyHint: true`, bound to `--dir`, fresh discovery per call, no `git fetch` or step execution):
+  - `gonk_graph`: inspect discovered apps, traced local dependencies, global inputs/excludes, groups, and steps with effective inputs.
+  - `gonk_plan`: evaluate the current working-tree or CI diff against the task graph (same `graph.Plan` shape as `gonk plan --json`).
+  - `gonk_simulate`: evaluate hypothetical repo-relative `changed_paths` via `gitdiff.Simulate` and return the pruned plan and per-step decisions.
+
+## Future TODOs
+
+### Phase 2: Private S3-backed release proxy
 
 - [ ] Stateless AWS Lambda + API Gateway + private S3 bucket returning `302` redirects to short-lived (30 to 60 second) S3 presigned GET URLs (avoiding Lambda 6 MB and API Gateway 10 MB payload limits for large binaries like `go` and `bun`).
 - [ ] JWT authentication: Buildkite OIDC JWTs (`buildkite-agent oidc request-token`) in CI, and local developer OIDC JWTs on laptops, eliminating static S3 credentials on clients.
 - [ ] Emulate a custom-host release API compatible with `mise` / `aqua` backends (verifying `Authorization` header stripping on cross-host redirects) or serve a minimal custom HTTP endpoint.
 - [ ] Deploy the proxy itself using `examples/terraform-app` so the Terraform sample exercises real infrastructure.
+
+### Evaluate S3-backed action caching
+
+- [ ] Evaluate whether S3-backed action caching belongs in `gonk` at all, or whether the Phase 2 private S3 release proxy combined with native toolchain caches (`GOCACHE`, Bun cache, Buildkite cache plugins) already delivers most of the benefit without requiring hermetic output declarations.
+- [ ] Assess tradeoffs if pursued: step output/env/fingerprint declaration requirements, cache invalidation safety versus fail-open git diffing, and how non-hermetic steps (such as Terraform remote state or live integration tests) would opt out.
 
 ## Open items deferred to later phases
 
