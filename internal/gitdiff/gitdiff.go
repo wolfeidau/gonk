@@ -64,9 +64,12 @@ func (r Result) RunAll() bool {
 }
 
 // Simulate builds a synthetic diff Result from hypothetical repo-relative paths.
-// Paths are normalized to POSIX form, deduplicated, and sorted. Empty paths,
-// absolute paths, "." and paths escaping the repository root are rejected.
+// Paths are normalized to POSIX form, deduplicated, and sorted. Empty slices,
+// empty paths, absolute paths, "." and paths escaping the repository root are rejected.
 func Simulate(paths []string) (Result, error) {
+	if len(paths) == 0 {
+		return Result{}, fmt.Errorf("at least one changed path is required")
+	}
 	normalized := make([]string, 0, len(paths))
 	for _, raw := range paths {
 		clean, err := normalizeSimulatedPath(raw)

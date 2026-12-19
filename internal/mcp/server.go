@@ -63,7 +63,7 @@ type PlanInput struct {
 
 // SimulateInput configures the gonk_simulate tool.
 type SimulateInput struct {
-	ChangedPaths []string `json:"changed_paths" jsonschema:"Repo-relative file paths to simulate as changed"`
+	ChangedPaths []string `json:"changed_paths" jsonschema:"Non-empty list of repo-relative file paths to simulate as changed"`
 	Only         []string `json:"only,omitempty" jsonschema:"Limit selection to specific app names or step keys"`
 }
 

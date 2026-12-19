@@ -262,6 +262,16 @@ func TestGonkSimulateTool(t *testing.T) {
 	require.True(t, noopPlan.NoOp)
 	require.Empty(t, noopPlan.SelectedSteps)
 
+	// Empty changed_paths fails open as a tool error rather than a confident no-op.
+	emptyRes, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name: "gonk_simulate",
+		Arguments: map[string]any{
+			"changed_paths": []string{},
+		},
+	})
+	require.NoError(t, err)
+	require.True(t, emptyRes.IsError)
+
 	// Path escaping repo root returns a tool error.
 	badRes, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
 		Name: "gonk_simulate",

@@ -795,12 +795,14 @@ func TestSimulateNormalizesAndSorts(t *testing.T) {
 	}, res.ChangedPaths)
 }
 
-func TestSimulateEmptySliceProducesNoChangedPaths(t *testing.T) {
-	res, err := gitdiff.Simulate(nil)
-	require.NoError(t, err)
-	require.Equal(t, gitdiff.ModeSimulated, res.Mode)
-	require.Equal(t, gitdiff.StatusDiff, res.Status)
-	require.Empty(t, res.ChangedPaths)
+func TestSimulateRejectsEmptySlice(t *testing.T) {
+	_, err := gitdiff.Simulate(nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "at least one changed path is required")
+
+	_, err = gitdiff.Simulate([]string{})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "at least one changed path is required")
 }
 
 func TestSimulateRejectsInvalidPaths(t *testing.T) {
