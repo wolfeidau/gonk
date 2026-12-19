@@ -59,6 +59,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runExec(ctx, args[1:], stdout, stderr)
 	case "emit":
 		return runEmit(ctx, args[1:], stdout, stderr)
+	case "mcp":
+		return runMCP(ctx, args[1:], stderr)
 	case "version", "--version", "-v":
 		_, err := fmt.Fprintf(stdout, "gonk %s (commit %s, built %s)\n", version, commit, date)
 		return err
@@ -81,6 +83,7 @@ Commands:
   plan     Inspect discovered projects, changed files, and selected/omitted steps
   run      Execute selected steps locally in depends_on order
   emit     Emit Buildkite pipeline YAML/JSON and collapsible <details> annotation
+  mcp      Run a read-only MCP stdio server for coding agents
   version  Print build version metadata
 
 Run "gonk <command> --help" for command-specific flags.
@@ -163,7 +166,7 @@ func (c *commonFlags) diffMode() (gitdiff.Mode, error) {
 	}
 }
 
-func resolvePlan(ctx context.Context, c *commonFlags, logger *slog.Logger) (*graph.Plan, error) {
+func resolvePlan(ctx context.Context, c *commonFlags, changedPaths []string, logger *slog.Logger) (*graph.Plan, error) {
 	mode, err := c.diffMode()
 	if err != nil {
 		return nil, err
@@ -177,16 +180,25 @@ func resolvePlan(ctx context.Context, c *commonFlags, logger *slog.Logger) (*gra
 		return nil, fmt.Errorf("manifest error: %w", err)
 	}
 
-	shadowActive := c.shadow.active()
-	diffRes := gitdiff.Detect(ctx, gitdiff.Options{
-		Dir:       c.dir,
-		Mode:      mode,
-		BaseRef:   c.base,
-		FetchBase: c.fetchBase,
-		Shadow:    shadowActive,
-		All:       c.all,
-		Logger:    logger,
-	})
+	var diffRes gitdiff.Result
+	shadowActive := false
+	if len(changedPaths) > 0 {
+		diffRes, err = gitdiff.Simulate(changedPaths)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		shadowActive = c.shadow.active()
+		diffRes = gitdiff.Detect(ctx, gitdiff.Options{
+			Dir:       c.dir,
+			Mode:      mode,
+			BaseRef:   c.base,
+			FetchBase: c.fetchBase,
+			Shadow:    shadowActive,
+			All:       c.all,
+			Logger:    logger,
+		})
+	}
 
 	plan, err := graph.Resolve(g, diffRes, graph.ResolveOptions{
 		Shadow: shadowActive,
@@ -196,6 +208,21 @@ func resolvePlan(ctx context.Context, c *commonFlags, logger *slog.Logger) (*gra
 		return nil, fmt.Errorf("plan resolution failed: %w", err)
 	}
 	return plan, nil
+}
+
+func validateChangedPathFlags(c *commonFlags) error {
+	switch {
+	case c.all:
+		return fmt.Errorf("--changed-path cannot be combined with --all")
+	case c.base != "":
+		return fmt.Errorf("--changed-path cannot be combined with --base")
+	case c.fetchBase:
+		return fmt.Errorf("--changed-path cannot be combined with --fetch-base")
+	case c.shadow.enabled():
+		return fmt.Errorf("--changed-path cannot be combined with --shadow")
+	default:
+		return nil
+	}
 }
 
 func runPlan(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -212,15 +239,22 @@ func runPlan(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	}
 	explain := fs.Bool("explain", false, "Explain discovered apps, effective watched inputs, and step decisions")
 	jsonOut := fs.Bool("json", false, "Output resolved plan as JSON")
+	var changedPaths repeatableStringFlag
+	fs.Var(&changedPaths, "changed-path", "Simulate a changed repo-relative file path instead of running git diff (repeatable)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if len(changedPaths.values) > 0 {
+		if err := validateChangedPathFlags(c); err != nil {
+			return err
+		}
 	}
 
 	c.maybePrintBanner(stderr)
 
 	logger := c.logger(stderr)
-	plan, err := resolvePlan(ctx, c, logger)
+	plan, err := resolvePlan(ctx, c, changedPaths.values, logger)
 	if err != nil {
 		return err
 	}
@@ -263,7 +297,7 @@ func runExec(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	c.maybePrintBanner(stderr)
 
 	logger := c.logger(stderr)
-	plan, err := resolvePlan(ctx, c, logger)
+	plan, err := resolvePlan(ctx, c, nil, logger)
 	if err != nil {
 		return err
 	}
@@ -355,7 +389,7 @@ func runEmit(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	c.maybePrintBanner(stderr)
 
 	logger := c.logger(stderr)
-	plan, err := resolvePlan(ctx, c, logger)
+	plan, err := resolvePlan(ctx, c, nil, logger)
 	if err != nil {
 		return err
 	}
@@ -440,4 +474,17 @@ func (s *stringSliceFlag) appendCSV(val string) {
 			s.values = append(s.values, part)
 		}
 	}
+}
+
+type repeatableStringFlag struct {
+	values []string
+}
+
+func (r *repeatableStringFlag) String() string {
+	return strings.Join(r.values, ",")
+}
+
+func (r *repeatableStringFlag) Set(val string) error {
+	r.values = append(r.values, val)
+	return nil
 }

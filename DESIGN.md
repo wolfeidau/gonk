@@ -92,14 +92,15 @@ gonk/
 ├── gonk.yaml                 # Root overrides for gonk itself
 ├── install.sh                # Verified release binary installer
 ├── mise.toml / mise.lock     # Pinned root toolchain
-├── cmd/gonk/                 # CLI entrypoint (plan, run, emit, version)
+├── cmd/gonk/                 # CLI entrypoint (plan, run, emit, mcp, version)
 ├── internal/
 │   ├── agentdiff/            # Upstream buildkite/agent baseline extraction and parity tests
 │   ├── gitfixture/           # Deterministic git repository fixture builder
-│   ├── gitdiff/              # Fixed git change detector (CI + local + shadow)
+│   ├── gitdiff/              # Fixed git change detector (CI + local + shadow + simulated)
 │   ├── graph/                # Plain Graph IR, glob matching, pruning
 │   ├── discover/             # Go, Terraform, and Bun convention detectors
 │   ├── manifest/             # Per-app override manifest parser and merger
+│   ├── mcp/                  # Read-only MCP stdio server (gonk_graph, gonk_plan, gonk_simulate)
 │   ├── runner/               # Local DAG step executor
 │   └── emit/                 # Buildkite YAML + <details> annotation generator + golden fixtures
 ├── examples/
@@ -125,10 +126,10 @@ gonk/
 - [x] Buildkite YAML fidelity and parity verification: added golden YAML/annotation/shadow fixtures under `internal/emit/testdata/`, canonical `matrix` and `secrets` emission, live `buildkite-agent pipeline upload --dry-run` parity tests, and `shellcheck` verification on scripts and plugin hooks.
 - [x] Documentation and release pipeline: shipped user-focused [README.md](README.md), [docs/shadow-mode-rollout.md](docs/shadow-mode-rollout.md), [install.sh](install.sh), `.goreleaser.yaml`, and tag-only Buildkite release pipeline (`release_build` -> `slsa_attest` -> `publish_release`) verified with `v0.1.0`.
 
-### Planned: Path simulation and read-only MCP server
+### Path simulation and read-only MCP server (Complete)
 
-- [ ] Synthetic changed-path simulation (`--changed-path`): add `gitdiff.Simulate(paths)` (normalizing repo-relative POSIX paths, rejecting empty/absolute/`..` escapes, and deduplicating/sorting) and wire a repeatable `--changed-path` flag so users can test `gonk.yaml` input globs and dependency tracing without editing files or creating commits. Reject conflicting git flags (`--all`, `--base`, `--fetch-base`, `--shadow`) when simulating.
-- [ ] Read-only MCP stdio server (`gonk mcp`): add `internal/mcp` using the official pinned Go MCP SDK (`github.com/modelcontextprotocol/go-sdk/mcp`) over stdio with banner suppressed and all logs directed to stderr. Expose three strictly read-only tools (`ReadOnlyHint: true`, bound to `--dir`, fresh discovery per call, no `git fetch` or step execution):
+- [x] Synthetic changed-path simulation (`--changed-path` on `gonk plan`): added `gitdiff.Simulate(paths)` (normalizing repo-relative POSIX paths, rejecting empty/absolute/`..` escapes, and deduplicating/sorting) and wired a repeatable `--changed-path` flag so users can test `gonk.yaml` input globs and dependency tracing without editing files or creating commits. Rejects conflicting git flags (`--all`, `--base`, `--fetch-base`, `--shadow`) when simulating.
+- [x] Read-only MCP stdio server (`gonk mcp`): added `internal/mcp` using the official pinned Go MCP SDK (`github.com/modelcontextprotocol/go-sdk/mcp`) over stdio with banner suppressed and all logs directed to stderr. Exposes three strictly read-only tools (`ReadOnlyHint: true`, bound to `--dir`, fresh discovery per call, no `git fetch` or step execution):
   - `gonk_graph`: inspect discovered apps, traced local dependencies, global inputs/excludes, groups, and steps with effective inputs.
   - `gonk_plan`: evaluate the current working-tree or CI diff against the task graph (same `graph.Plan` shape as `gonk plan --json`).
   - `gonk_simulate`: evaluate hypothetical repo-relative `changed_paths` via `gitdiff.Simulate` and return the pruned plan and per-step decisions.

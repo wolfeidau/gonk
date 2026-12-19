@@ -79,10 +79,11 @@ gonk plan --explain
 
 `gonk` scans for `go.mod`, `*.tf`, and `package.json` (with `bun.lock` or `bun.lockb`), traces local dependencies across modules and workspaces, and explains which steps match your current Git changes (committed branch diff plus staged, unstaged, and untracked files locally).
 
-To inspect every discovered target regardless of your current diff:
+To inspect every discovered target regardless of your current diff, or simulate which steps would run for hypothetical file changes without editing files:
 
 ```sh
 gonk plan --explain --all
+gonk plan --explain --changed-path examples/api/contract.yaml
 ```
 
 ### 2. Run checks locally
@@ -195,9 +196,10 @@ Always pass `--no-interpolation` to `buildkite-agent pipeline upload` so Buildki
 
 | Command | Description |
 | :--- | :--- |
-| `gonk plan` | Inspect discovered projects, changed files, and selected or omitted steps (`--explain`, `--json`) |
+| `gonk plan` | Inspect discovered projects, changed files, and selected or omitted steps (`--explain`, `--json`, `--changed-path`) |
 | `gonk run` | Execute selected steps locally in `depends_on` order (`--concurrency`, `--keep-going`) |
 | `gonk emit` | Emit Buildkite pipeline YAML or JSON and a collapsible `<details>` annotation (`--format`, `--annotation-out`, `--annotation-only`, `--shadow-out`) |
+| `gonk mcp` | Run a read-only MCP stdio server exposing `gonk_graph`, `gonk_plan`, and `gonk_simulate` |
 | `gonk version` | Print build version, commit, and timestamp |
 
 Common flags and environment variables (CLI flags override `GONK_*` env vars):
@@ -212,10 +214,18 @@ Common flags and environment variables (CLI flags override `GONK_*` env vars):
 - `--verbose` / `GONK_VERBOSE`: enable debug logs on stderr (stdout stays clean for piping)
 - `--no-banner` / `GONK_NO_BANNER`: disable the ASCII banner on stderr (color is auto-enabled on TTYs and Buildkite, and respects `NO_COLOR`)
 
+Additional `gonk plan` options:
+
+- `--changed-path <path>`: simulate a changed repo-relative file path instead of running Git diff (repeatable; incompatible with `--all`, `--base`, `--fetch-base`, and `--shadow`)
+
 Additional `gonk emit` options:
 
 - `--annotate` / `GONK_ANNOTATE`: send the `<details>` annotation directly to `buildkite-agent annotate` via stdin (`--annotation-style` / `GONK_ANNOTATION_STYLE`, `--annotation-context` / `GONK_ANNOTATION_CONTEXT`)
 - `--pipeline-out` / `GONK_PIPELINE_OUT`, `--annotation-out` / `GONK_ANNOTATION_OUT`, `--shadow-out` / `GONK_SHADOW_OUT`: optional file outputs for Buildkite `artifact_paths`
+
+Read-only MCP server for coding agents (`gonk mcp`):
+
+- Exposes `gonk_graph`, `gonk_plan` (offline, never fetches remotes), and `gonk_simulate` over stdio with `ReadOnlyHint: true`. Configure an MCP client with command `gonk` and args `["mcp", "--dir", "/path/to/repo"]`.
 
 Run `gonk <command> --help` for the full flag list.
 

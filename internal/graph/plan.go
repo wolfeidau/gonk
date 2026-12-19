@@ -216,7 +216,7 @@ func selectAllEnabled(g *Graph, onlySet map[string]struct{}, reason string) ([]*
 	decisions := make([]Decision, 0, len(g.Steps))
 
 	for _, s := range g.Steps {
-		eff := effectiveInputs(g, s)
+		eff := g.EffectiveInputs(s)
 		if s.Disabled {
 			omitted = append(omitted, s.Clone())
 			decisions = append(decisions, Decision{
@@ -307,7 +307,7 @@ func evaluateStep(g *Graph, s *Step, changedPaths []string, onlySet map[string]s
 		Label:           s.Label,
 		App:             s.App,
 		Group:           s.Group,
-		EffectiveInputs: effectiveInputs(g, s),
+		EffectiveInputs: g.EffectiveInputs(s),
 	}
 
 	if s.Disabled {
@@ -459,7 +459,9 @@ func firstMatch(path string, globs []compiledGlob) (string, bool) {
 	return "", false
 }
 
-func effectiveInputs(g *Graph, s *Step) Inputs {
+// EffectiveInputs returns the merged step and global glob inputs watched by s.
+// Steps that always run or have no include globs return an empty Inputs value.
+func (g *Graph) EffectiveInputs(s *Step) Inputs {
 	if s.AlwaysRun || len(s.Inputs.Include) == 0 {
 		return Inputs{}
 	}
