@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path"
 	"slices"
 	"strings"
 )
@@ -16,8 +17,9 @@ import (
 type Mode string
 
 const (
-	ModeCI    Mode = "ci"
-	ModeLocal Mode = "local"
+	ModeCI        Mode = "ci"
+	ModeLocal     Mode = "local"
+	ModeSimulated Mode = "simulated"
 )
 
 // Status describes how change detection resolved.
@@ -59,6 +61,52 @@ type Result struct {
 // RunAll reports whether every step should run instead of filtering by ChangedPaths.
 func (r Result) RunAll() bool {
 	return r.Status == StatusFullRun || r.Status == StatusFailOpen
+}
+
+// Simulate builds a synthetic diff Result from hypothetical repo-relative paths.
+// Paths are normalized to POSIX form, deduplicated, and sorted. Empty slices,
+// empty paths, absolute paths, "." and paths escaping the repository root are rejected.
+func Simulate(paths []string) (Result, error) {
+	if len(paths) == 0 {
+		return Result{}, fmt.Errorf("at least one changed path is required")
+	}
+	normalized := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		clean, err := normalizeSimulatedPath(raw)
+		if err != nil {
+			return Result{}, err
+		}
+		normalized = append(normalized, clean)
+	}
+	return Result{
+		Mode:         ModeSimulated,
+		Status:       StatusDiff,
+		Reason:       "simulated changed paths",
+		ChangedPaths: dedupeSort(normalized),
+	}, nil
+}
+
+func normalizeSimulatedPath(raw string) (string, error) {
+	if raw == "" {
+		return "", fmt.Errorf("invalid changed path: empty path")
+	}
+	p := strings.ReplaceAll(raw, "\\", "/")
+	if strings.HasPrefix(p, "/") || isWindowsAbsPath(p) {
+		return "", fmt.Errorf("invalid changed path %q: must be relative to repository root", raw)
+	}
+	clean := path.Clean(p)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("invalid changed path %q: must point inside repository root", raw)
+	}
+	return clean, nil
+}
+
+func isWindowsAbsPath(p string) bool {
+	if len(p) < 2 || p[1] != ':' {
+		return false
+	}
+	c := p[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 // Detect resolves the diff base and changed paths for the repository in opts.Dir.

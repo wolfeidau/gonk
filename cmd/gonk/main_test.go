@@ -2,17 +2,21 @@ package main_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/buildkite/go-pipeline"
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wolfeidau/gonk/internal/gitdiff"
 	"github.com/wolfeidau/gonk/internal/gitfixture"
 	"github.com/wolfeidau/gonk/internal/graph"
 )
@@ -604,4 +608,164 @@ func TestCLIBannerOutputAndSuppression(t *testing.T) {
 	_, stderr, err = runGonk(t, checkout, map[string]string{"GONK_NO_BANNER": "maybe"}, "emit")
 	require.Error(t, err)
 	require.Contains(t, stderr, "GONK_NO_BANNER")
+}
+
+func TestPlanChangedPathSimulation(t *testing.T) {
+	r, _ := setupTwoGoAppsRepo(t)
+	mainCheckout := r.CloneFull("clean-main", "main")
+
+	// Clean main checkout normally runs all steps, but --changed-path simulates a targeted diff.
+	stdout, stderr, err := runGonk(t, mainCheckout, nil, "plan", "--changed-path", "apps/beta/main.go", "--json")
+	require.NoError(t, err, "stderr=%s", stderr)
+
+	var plan graph.Plan
+	require.NoError(t, json.Unmarshal([]byte(stdout), &plan))
+	require.Equal(t, graph.PlanModeNormal, plan.Mode)
+	require.Equal(t, gitdiff.ModeSimulated, plan.Diff.Mode)
+	require.Equal(t, gitdiff.StatusDiff, plan.Diff.Status)
+	require.Empty(t, plan.Diff.BaseRef)
+	require.Equal(t, []string{"apps/beta/main.go"}, plan.Diff.ChangedPaths)
+	require.False(t, plan.NoOp)
+
+	var betaKeys []string
+	for _, s := range plan.SelectedSteps {
+		betaKeys = append(betaKeys, s.Key)
+	}
+	require.Equal(t, []string{"beta-lint", "beta-test", "beta-build"}, betaKeys)
+
+	// Repeatable --changed-path with --explain renders simulated header cleanly.
+	explainOut, stderr, err := runGonk(t, mainCheckout, nil,
+		"plan", "--explain",
+		"--changed-path", "./apps/alpha/main.go",
+		"--changed-path", "apps/beta/main.go",
+	)
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.Contains(t, explainOut, "Mode: normal (git diff: simulated / diff)")
+	require.Contains(t, explainOut, "Reason: simulated changed paths")
+	require.NotContains(t, explainOut, "Base:")
+	require.NotContains(t, explainOut, "HEAD:")
+	require.Contains(t, explainOut, "alpha-lint")
+	require.Contains(t, explainOut, "beta-lint")
+
+	// Unmatched path resolves to noop.
+	noopOut, stderr, err := runGonk(t, mainCheckout, nil, "plan", "--changed-path", "docs/README.md", "--json")
+	require.NoError(t, err, "stderr=%s", stderr)
+	var noopPlan graph.Plan
+	require.NoError(t, json.Unmarshal([]byte(noopOut), &noopPlan))
+	require.True(t, noopPlan.NoOp)
+	require.Empty(t, noopPlan.SelectedSteps)
+
+	// Simulation works even outside a git repository.
+	nonGitDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(nonGitDir, "go.mod"), []byte("module example.com/solo\n\ngo 1.27\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(nonGitDir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o600))
+	nonGitOut, stderr, err := runGonk(t, nonGitDir, nil, "plan", "--changed-path", "main.go", "--json")
+	require.NoError(t, err, "stderr=%s", stderr)
+	var nonGitPlan graph.Plan
+	require.NoError(t, json.Unmarshal([]byte(nonGitOut), &nonGitPlan))
+	require.Equal(t, gitdiff.ModeSimulated, nonGitPlan.Diff.Mode)
+	require.False(t, nonGitPlan.NoOp)
+
+	// Invalid paths fail fast.
+	_, stderr, err = runGonk(t, mainCheckout, nil, "plan", "--changed-path", "../outside.go")
+	require.Error(t, err)
+	require.Contains(t, stderr, "invalid changed path")
+
+	// Conflicting flags and env vars fail fast.
+	conflicts := []struct {
+		name string
+		env  map[string]string
+		args []string
+		want string
+	}{
+		{name: "all", args: []string{"plan", "--changed-path", "apps/alpha/main.go", "--all"}, want: "--all"},
+		{name: "base", args: []string{"plan", "--changed-path", "apps/alpha/main.go", "--base", "origin/main"}, want: "--base"},
+		{name: "fetch-base", args: []string{"plan", "--changed-path", "apps/alpha/main.go", "--fetch-base"}, want: "--fetch-base"},
+		{name: "shadow", args: []string{"plan", "--changed-path", "apps/alpha/main.go", "--shadow"}, want: "--shadow"},
+		{name: "env-all", env: map[string]string{"GONK_ALL": "true"}, args: []string{"plan", "--changed-path", "apps/alpha/main.go"}, want: "--all"},
+	}
+	for _, tc := range conflicts {
+		t.Run(tc.name, func(t *testing.T) {
+			_, conflictErr, runErr := runGonk(t, mainCheckout, tc.env, tc.args...)
+			require.Error(t, runErr)
+			require.Contains(t, conflictErr, tc.want)
+		})
+	}
+}
+
+func TestMCPStdioRealBinary(t *testing.T) {
+	_, checkout := setupTwoGoAppsRepo(t)
+	ctx := context.Background()
+
+	cmd := exec.Command(gonkBin, "mcp", "--dir", checkout)
+	var env []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "BUILDKITE_") ||
+			kv == "BUILDKITE=true" ||
+			strings.HasPrefix(kv, "GONK_") ||
+			strings.HasPrefix(kv, "HOME=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env,
+		"HOME="+t.TempDir(),
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+	)
+	cmd.Env = env
+
+	var stderr syncBuffer
+	cmd.Stderr = &stderr
+
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{
+		Name:    "gonk-cli-test",
+		Version: "1.0.0",
+	}, nil)
+
+	session, err := client.Connect(ctx, &sdkmcp.CommandTransport{Command: cmd}, nil)
+	require.NoError(t, err, "stderr=%s", stderr.String())
+
+	listRes, err := session.ListTools(ctx, nil)
+	require.NoError(t, err)
+	require.Len(t, listRes.Tools, 3)
+
+	simRes, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name: "gonk_simulate",
+		Arguments: map[string]any{
+			"changed_paths": []string{"apps/beta/main.go"},
+		},
+	})
+	require.NoError(t, err)
+	require.False(t, simRes.IsError)
+
+	raw, err := json.Marshal(simRes.StructuredContent)
+	require.NoError(t, err)
+	var plan graph.Plan
+	require.NoError(t, json.Unmarshal(raw, &plan))
+	require.Equal(t, gitdiff.ModeSimulated, plan.Diff.Mode)
+	require.Len(t, plan.SelectedSteps, 3)
+	require.Equal(t, "beta-lint", plan.SelectedSteps[0].Key)
+
+	require.NoError(t, session.Close())
+	require.NotContains(t, stderr.String(), "____", "banner must not be written during gonk mcp")
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

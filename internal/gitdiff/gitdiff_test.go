@@ -773,3 +773,51 @@ func TestNotAGitRepoFailsOpen(t *testing.T) {
 	require.True(t, res.RunAll())
 	require.Error(t, res.DiffErr)
 }
+
+func TestSimulateNormalizesAndSorts(t *testing.T) {
+	res, err := gitdiff.Simulate([]string{
+		"./app-b/main.go",
+		`app-a\sub\file.go`,
+		"app-a/sub/./file.go",
+		"docs/café/guide.md",
+		"file,with,commas.go",
+	})
+	require.NoError(t, err)
+	require.Equal(t, gitdiff.ModeSimulated, res.Mode)
+	require.Equal(t, gitdiff.StatusDiff, res.Status)
+	require.False(t, res.RunAll())
+	require.Equal(t, "simulated changed paths", res.Reason)
+	require.Equal(t, []string{
+		"app-a/sub/file.go",
+		"app-b/main.go",
+		"docs/café/guide.md",
+		"file,with,commas.go",
+	}, res.ChangedPaths)
+}
+
+func TestSimulateRejectsEmptySlice(t *testing.T) {
+	_, err := gitdiff.Simulate(nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "at least one changed path is required")
+
+	_, err = gitdiff.Simulate([]string{})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "at least one changed path is required")
+}
+
+func TestSimulateRejectsInvalidPaths(t *testing.T) {
+	invalid := []string{
+		"",
+		".",
+		"./",
+		"..",
+		"../outside.go",
+		"a/../../outside.go",
+		"/abs/path.go",
+		`C:\abs\path.go`,
+	}
+	for _, p := range invalid {
+		_, err := gitdiff.Simulate([]string{p})
+		require.Error(t, err, "expected error for %q", p)
+	}
+}
