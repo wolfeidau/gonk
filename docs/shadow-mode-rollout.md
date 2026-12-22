@@ -29,7 +29,9 @@ steps:
       GONK_SHADOW_OUT: gonk-shadow.json
     artifact_paths:
       - gonk-shadow.json
-    command: gonk emit | buildkite-agent pipeline upload --no-interpolation
+    command: |
+      set -euo pipefail
+      gonk emit | buildkite-agent pipeline upload --no-interpolation
 ```
 
 During initial rollout on a new repository, set `GONK_SHADOW: "true"` unconditionally on both PRs and `main` until the graduation criteria below are met, then switch to `GONK_SHADOW: "default-branch"`.

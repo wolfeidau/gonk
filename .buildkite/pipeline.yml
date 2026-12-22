@@ -18,7 +18,9 @@ steps:
       - gonk-pipeline.yml
       - gonk-annotation.md
       - gonk-shadow.json
-    command: go run ./cmd/gonk emit | buildkite-agent pipeline upload --no-interpolation
+    command: |
+      set -euo pipefail
+      go run ./cmd/gonk emit | buildkite-agent pipeline upload --no-interpolation
     plugins:
       - ./.buildkite/plugins/mise-cache: ~
       - ./.buildkite/plugins/go-cache:

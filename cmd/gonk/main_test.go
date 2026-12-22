@@ -1009,6 +1009,17 @@ steps:
 	_, badEnvErr, err := runGonk(t, dir, map[string]string{"GONK_VALIDATE": "maybe"}, "emit", "--all")
 	require.Error(t, err)
 	require.Contains(t, badEnvErr, "GONK_VALIDATE")
+
+	// 7. Space-separated --validate strict or --shadow default-branch is rejected instead of silently dropping flags.
+	spaceOut, spaceErr, err := runGonk(t, dir, nil, "emit", "--all", "--validate", "strict", "--annotation-out", annPath)
+	require.Error(t, err)
+	require.Empty(t, spaceOut)
+	require.Contains(t, spaceErr, "unexpected positional arguments")
+	require.Contains(t, spaceErr, "--flag=value")
+
+	_, shadowSpaceErr, err := runGonk(t, dir, nil, "plan", "--shadow", "default-branch")
+	require.Error(t, err)
+	require.Contains(t, shadowSpaceErr, "unexpected positional arguments")
 }
 
 type syncBuffer struct {

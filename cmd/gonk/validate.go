@@ -38,6 +38,9 @@ func runValidate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := rejectUnexpectedArgs(fs); err != nil {
+		return err
+	}
 
 	if !*noBanner {
 		printBanner(stderr)

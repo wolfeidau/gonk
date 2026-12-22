@@ -232,6 +232,13 @@ func resolvePlanFromGraph(ctx context.Context, c *commonFlags, g *graph.Graph, c
 	return plan, nil
 }
 
+func rejectUnexpectedArgs(fs *flag.FlagSet) error {
+	if fs.NArg() == 0 {
+		return nil
+	}
+	return fmt.Errorf("unexpected positional arguments: %s (for optional-value flags such as --validate or --shadow, use --flag=value)", strings.Join(fs.Args(), " "))
+}
+
 func validateChangedPathFlags(c *commonFlags) error {
 	switch {
 	case c.all:
@@ -265,6 +272,9 @@ func runPlan(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	fs.Var(&changedPaths, "changed-path", "Simulate a changed repo-relative file path instead of running git diff (repeatable)")
 
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := rejectUnexpectedArgs(fs); err != nil {
 		return err
 	}
 	if len(changedPaths.values) > 0 {
@@ -318,6 +328,9 @@ func runExec(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	miseIsolate := fs.Bool("mise", defaultMise, "Isolate each step's PATH and env using its scoped mise.toml with MISE_CEILING_PATHS and MISE_LOCKED=1 (env: GONK_MISE)")
 
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := rejectUnexpectedArgs(fs); err != nil {
 		return err
 	}
 
@@ -415,6 +428,9 @@ func runEmit(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	}
 
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := rejectUnexpectedArgs(fs); err != nil {
 		return err
 	}
 	if e.shadowOut != "" && !c.shadow.enabled() {
