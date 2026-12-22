@@ -505,16 +505,29 @@ func firstMatch(path string, globs []compiledGlob) (string, bool) {
 	return "", false
 }
 
-// EffectiveInputs returns the merged step and global glob inputs watched by s.
+// EffectiveInputs returns the step and global glob inputs watched by s.
+// GlobalInclude preserves g.GlobalInputs in evaluation order so ! negations
+// remain scoped to global inputs rather than appearing to negate step inputs.
 // Steps that always run or have no include globs return an empty Inputs value.
 func (g *Graph) EffectiveInputs(s *Step) Inputs {
 	if s.AlwaysRun || len(s.Inputs.Include) == 0 {
 		return Inputs{}
 	}
 	return Inputs{
-		Include: dedupeOrder(s.Inputs.Include, g.GlobalInputs),
-		Exclude: dedupeOrder(s.Inputs.Exclude, g.GlobalExcludes),
+		Include:       dedupeOrder(s.Inputs.Include),
+		Exclude:       dedupeOrder(s.Inputs.Exclude, g.GlobalExcludes),
+		GlobalInclude: nonEmptyPatterns(g.GlobalInputs),
 	}
+}
+
+func nonEmptyPatterns(patterns []string) []string {
+	var out []string
+	for _, p := range patterns {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func dedupeOrder(lists ...[]string) []string {

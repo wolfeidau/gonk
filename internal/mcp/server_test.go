@@ -314,3 +314,42 @@ steps:
 	}
 	require.Contains(t, keys, "beta-smoke")
 }
+
+func TestGonkGraphKeepsStepAndGlobalInputsSeparate(t *testing.T) {
+	isolateGitEnv(t)
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, ".buildkite/pipeline.yml", "steps: []\n")
+	gitfixture.WriteFile(t, dir, ".buildkite/deploy/mise.toml", "[tools]\n")
+	gitfixture.WriteFile(t, dir, "apps/svc/go.mod", "module example.com/svc\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "apps/svc/main.go", "package main\nfunc main() {}\n")
+	gitfixture.WriteFile(t, dir, "gonk.yaml", `
+global_inputs:
+  - "!.buildkite/deploy/**"
+`)
+	gitfixture.WriteFile(t, dir, "apps/svc/gonk.yaml", `
+steps:
+  deploy:
+    command: "echo deploy"
+    inputs:
+      - ".buildkite/deploy/**"
+`)
+
+	session := connectClient(t, dir)
+	res, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+		Name:      "gonk_graph",
+		Arguments: map[string]any{"app": "svc"},
+	})
+	require.NoError(t, err)
+	out := decodeStructured[gonkmcp.GraphOutput](t, res)
+
+	var deployStep *gonkmcp.GraphStep
+	for i := range out.Steps {
+		if out.Steps[i].Key == "svc-deploy" {
+			deployStep = &out.Steps[i]
+			break
+		}
+	}
+	require.NotNil(t, deployStep)
+	require.Equal(t, []string{".buildkite/deploy/**", "apps/svc/gonk.yaml"}, deployStep.EffectiveInputs.Include)
+	require.Equal(t, []string{".buildkite/**", "gonk.yaml", "!.buildkite/deploy/**"}, deployStep.EffectiveInputs.GlobalInclude)
+}

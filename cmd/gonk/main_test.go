@@ -707,20 +707,48 @@ func TestPlanNegatedGlobalInputsRealBinary(t *testing.T) {
 	dir := t.TempDir()
 	gitfixture.WriteFile(t, dir, ".buildkite/pipeline.yml", "steps: []\n")
 	gitfixture.WriteFile(t, dir, ".buildkite/deploy/mise.toml", "[tools]\n")
+	gitfixture.WriteFile(t, dir, ".buildkite/release/mise.toml", "[tools]\n")
 	gitfixture.WriteFile(t, dir, "go.mod", "module example.com/app\n\ngo 1.27\n")
 	gitfixture.WriteFile(t, dir, "main.go", "package main\nfunc main() {}\n")
 	gitfixture.WriteFile(t, dir, "gonk.yaml", `
 global_inputs:
   - "!.buildkite/deploy/**"
+  - "!.buildkite/release/**"
+steps:
+  deploy-check:
+    command: "echo deploy-check"
+    inputs:
+      - ".buildkite/deploy/**"
 `)
 
-	// Negated path skips global trigger -> noop.
-	noopOut, stderr, err := runGonk(t, dir, nil, "plan", "--changed-path", ".buildkite/deploy/mise.toml", "--json")
+	// Negated path with no step watching it -> noop.
+	noopOut, stderr, err := runGonk(t, dir, nil, "plan", "--changed-path", ".buildkite/release/mise.toml", "--json")
 	require.NoError(t, err, "stderr=%s", stderr)
 	var noopPlan graph.Plan
 	require.NoError(t, json.Unmarshal([]byte(noopOut), &noopPlan))
 	require.True(t, noopPlan.NoOp)
-	require.Contains(t, noopPlan.GlobalInputs, "!.buildkite/deploy/**")
+	require.Contains(t, noopPlan.GlobalInputs, "!.buildkite/release/**")
+
+	// Negated path matched by step inputs reports step include and global include separately in --explain and --json.
+	explainOut, stderr, err := runGonk(t, dir, nil, "plan", "--explain", "--changed-path", ".buildkite/deploy/mise.toml")
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.Contains(t, explainOut, `[RUN ] app-deploy-check: matched ".buildkite/deploy/**" (.buildkite/deploy/mise.toml)`)
+	require.Contains(t, explainOut, "         include: .buildkite/deploy/**\n")
+	require.Contains(t, explainOut, "         global include: .buildkite/**, gonk.yaml, !.buildkite/deploy/**, !.buildkite/release/**\n")
+	require.Contains(t, explainOut, "[OMIT] app-test: no changed files matched inputs")
+
+	deployJSON, stderr, err := runGonk(t, dir, nil, "plan", "--changed-path", ".buildkite/deploy/mise.toml", "--json")
+	require.NoError(t, err, "stderr=%s", stderr)
+	var deployPlan graph.Plan
+	require.NoError(t, json.Unmarshal([]byte(deployJSON), &deployPlan))
+	require.Len(t, deployPlan.SelectedSteps, 1)
+	require.Equal(t, "app-deploy-check", deployPlan.SelectedSteps[0].Key)
+	for _, d := range deployPlan.Decisions {
+		if d.Key == "app-deploy-check" {
+			require.Equal(t, []string{".buildkite/deploy/**"}, d.EffectiveInputs.Include)
+			require.Equal(t, []string{".buildkite/**", "gonk.yaml", "!.buildkite/deploy/**", "!.buildkite/release/**"}, d.EffectiveInputs.GlobalInclude)
+		}
+	}
 
 	// Other .buildkite path still triggers all steps.
 	ciOut, stderr, err := runGonk(t, dir, nil, "plan", "--changed-path", ".buildkite/pipeline.yml", "--json")
@@ -728,7 +756,7 @@ global_inputs:
 	var ciPlan graph.Plan
 	require.NoError(t, json.Unmarshal([]byte(ciOut), &ciPlan))
 	require.False(t, ciPlan.NoOp)
-	require.Len(t, ciPlan.SelectedSteps, 3)
+	require.Len(t, ciPlan.SelectedSteps, 4)
 }
 
 func TestMCPStdioRealBinary(t *testing.T) {

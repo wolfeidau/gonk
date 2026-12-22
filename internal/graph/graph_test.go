@@ -204,6 +204,13 @@ func TestResolveNegatedGlobalInputs(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, reIncludePlan.SelectedSteps, 4)
 	require.Contains(t, reIncludePlan.Decisions[0].Reason, `.buildkite/deploy/shared.yml`)
+
+	// EffectiveInputs keeps step includes separate from ordered global_inputs (including ! negations and re-includes).
+	deployStep := g.Steps[len(g.Steps)-1]
+	deployStep.Inputs.Include = append(deployStep.Inputs.Include, ".buildkite/deploy/shared.yml")
+	eff := g.EffectiveInputs(deployStep)
+	require.Equal(t, []string{".buildkite/deploy/**", ".buildkite/deploy/shared.yml"}, eff.Include)
+	require.Equal(t, g.GlobalInputs, eff.GlobalInclude)
 }
 
 func TestResolveInvalidNegatedGlobalInputFailsOpen(t *testing.T) {

@@ -32,9 +32,12 @@ type Group struct {
 }
 
 // Inputs defines zzglob include and exclude patterns watched by a step.
+// GlobalInclude holds the ordered repository-wide global_inputs (including any ! negations),
+// kept separate from Include because global negations only apply within GlobalInclude.
 type Inputs struct {
-	Include []string `json:"include,omitempty"`
-	Exclude []string `json:"exclude,omitempty"`
+	Include       []string `json:"include,omitempty"`
+	Exclude       []string `json:"exclude,omitempty"`
+	GlobalInclude []string `json:"global_include,omitempty"`
 }
 
 // Step is a single runnable command unit in the task graph.
@@ -91,6 +94,9 @@ func (s *Step) Clone() *Step {
 	}
 	if s.Inputs.Exclude != nil {
 		cp.Inputs.Exclude = append([]string(nil), s.Inputs.Exclude...)
+	}
+	if s.Inputs.GlobalInclude != nil {
+		cp.Inputs.GlobalInclude = append([]string(nil), s.Inputs.GlobalInclude...)
 	}
 	if s.CI != nil {
 		ci := *s.CI

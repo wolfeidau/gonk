@@ -122,6 +122,9 @@ func writeDecisions(b *strings.Builder, decisions []graph.Decision) {
 		if len(d.EffectiveInputs.Include) > 0 {
 			fmt.Fprintf(b, "         include: %s\n", strings.Join(d.EffectiveInputs.Include, ", "))
 		}
+		if len(d.EffectiveInputs.GlobalInclude) > 0 {
+			fmt.Fprintf(b, "         global include: %s\n", strings.Join(d.EffectiveInputs.GlobalInclude, ", "))
+		}
 		if len(d.EffectiveInputs.Exclude) > 0 {
 			fmt.Fprintf(b, "         exclude: %s\n", strings.Join(d.EffectiveInputs.Exclude, ", "))
 		}
