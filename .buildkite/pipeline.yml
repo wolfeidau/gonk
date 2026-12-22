@@ -9,6 +9,7 @@ steps:
     env:
       GONK_FETCH_BASE: "true"
       GONK_SHADOW: "default-branch"
+      GONK_VALIDATE: "strict"
       GONK_ANNOTATE: "true"
       GONK_PIPELINE_OUT: gonk-pipeline.yml
       GONK_ANNOTATION_OUT: gonk-annotation.md

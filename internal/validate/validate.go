@@ -107,6 +107,28 @@ func Check(ctx context.Context, opts Options) (*Result, error) {
 		return res.finalize(opts.Strict), nil
 	}
 
+	return CheckGraph(ctx, absRoot, g, loaded, opts.Strict)
+}
+
+// CheckGraph validates an already-discovered Graph and its loaded manifests without
+// re-running discovery or re-parsing gonk.yaml files.
+func CheckGraph(ctx context.Context, rootDir string, g *graph.Graph, loaded []manifest.Loaded, strict bool) (*Result, error) {
+	absRoot := rootDir
+	if absRoot == "" && g != nil {
+		absRoot = g.RootDir
+	}
+	if absRoot == "" {
+		absRoot = "."
+	}
+	absRoot, err := filepath.Abs(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve directory %q: %w", rootDir, err)
+	}
+	if resolved, symErr := filepath.EvalSymlinks(absRoot); symErr == nil {
+		absRoot = resolved
+	}
+
+	res := &Result{Issues: []Issue{}}
 	stepSources := buildStepSources(g, loaded)
 	checkStepKeysAndDirs(absRoot, g, stepSources, res)
 	checkDependencies(g, stepSources, res)
@@ -115,7 +137,7 @@ func Check(ctx context.Context, opts Options) (*Result, error) {
 	}
 	checkBuildkitePluginsAndCaches(absRoot, g, stepSources, res)
 
-	return res.finalize(opts.Strict), nil
+	return res.finalize(strict), nil
 }
 
 func (r *Result) add(sev Severity, code, source, step, pattern, msg string) {

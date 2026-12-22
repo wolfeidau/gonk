@@ -200,7 +200,7 @@ Always pass `--no-interpolation` to `buildkite-agent pipeline upload` so Buildki
 | :--- | :--- |
 | `gonk plan` | Inspect discovered projects, changed files, and selected or omitted steps (`--explain`, `--json`, `--changed-path`) |
 | `gonk run` | Execute selected steps locally in `depends_on` order (`--concurrency`, `--keep-going`, `--mise`) |
-| `gonk emit` | Emit Buildkite pipeline YAML or JSON and a collapsible `<details>` annotation (`--format`, `--annotation-out`, `--annotation-only`, `--shadow-out`) |
+| `gonk emit` | Emit Buildkite pipeline YAML or JSON and a collapsible `<details>` annotation (`--format`, `--validate`, `--annotation-out`, `--annotation-only`, `--shadow-out`) |
 | `gonk validate` | Statically check manifests, dependencies, input globs against repo files, and `.buildkite/cache.yml` plugin references (`--strict`, `--json`) |
 | `gonk mcp` | Run a read-only MCP stdio server exposing `gonk_graph`, `gonk_plan`, `gonk_simulate`, and `gonk_validate` |
 | `gonk version` | Print build version, commit, and timestamp |
@@ -229,6 +229,7 @@ Additional `gonk run` options:
 
 Additional `gonk emit` options:
 
+- `--validate[=false|true|strict]` / `GONK_VALIDATE`: statically validate the already-loaded graph and manifests before emitting (`true` aborts on errors and attaches warnings to stderr and the `<details>` annotation; `strict` aborts on errors or warnings before writing YAML)
 - `--annotate` / `GONK_ANNOTATE`: send the `<details>` annotation directly to `buildkite-agent annotate` via stdin (`--annotation-style` / `GONK_ANNOTATION_STYLE`, `--annotation-context` / `GONK_ANNOTATION_CONTEXT`)
 - `--pipeline-out` / `GONK_PIPELINE_OUT`, `--annotation-out` / `GONK_ANNOTATION_OUT`, `--shadow-out` / `GONK_SHADOW_OUT`: optional file outputs for Buildkite `artifact_paths`
 

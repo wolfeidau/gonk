@@ -921,6 +921,96 @@ esac
 	require.Contains(t, stderr, "GONK_MISE")
 }
 
+func TestCLIEmitValidateFlagAndEnv(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, ".buildkite/plugins/mise-cache/plugin.yml", "name: mise-cache\n")
+	gitfixture.WriteFile(t, dir, ".buildkite/cache.yml", "caches:\n  - name: mise_app\n")
+	gitfixture.WriteFile(t, dir, "apps/app/go.mod", "module example.com/app\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "apps/app/main.go", "package main\nfunc main() {}\n")
+	gitfixture.WriteFile(t, dir, "apps/app/gonk.yaml", `
+add_inputs:
+  - "typo-dir/**"
+steps:
+  test:
+    plugins:
+      - ./.buildkite/plugins/mise-cache:
+          dir: apps/app
+          name: mise_app
+`)
+
+	tmpOut := t.TempDir()
+	annPath := filepath.Join(tmpOut, "annotation.md")
+	pipePath := filepath.Join(tmpOut, "pipeline.yml")
+
+	// 1. --validate (non-strict) emits pure YAML, logs warning to stderr, and includes warning in annotation.
+	yamlOut, stderr, err := runGonk(t, dir, nil, "emit", "--all", "--validate", "--annotation-out", annPath)
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.Contains(t, stderr, "[WARN ] unmatched_glob")
+	require.NotContains(t, yamlOut, "unmatched_glob")
+	parsed, err := pipeline.Parse(strings.NewReader(yamlOut))
+	require.NoError(t, err)
+	require.NotEmpty(t, parsed.Steps)
+
+	annBytes, err := os.ReadFile(annPath)
+	require.NoError(t, err)
+	require.Contains(t, string(annBytes), "### Warnings")
+	require.Contains(t, string(annBytes), "unmatched_glob")
+
+	// 2. --validate=strict fails on warning before emitting YAML or writing output files.
+	strictOut, strictErr, err := runGonk(t, dir, nil, "emit", "--all", "--validate=strict", "--pipeline-out", pipePath)
+	require.Error(t, err)
+	require.Empty(t, strictOut)
+	require.Contains(t, strictErr, "[WARN ] unmatched_glob")
+	require.Contains(t, strictErr, "validation failed")
+	_, statErr := os.Stat(pipePath)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+
+	// 3. GONK_VALIDATE=strict fails on warning, and --validate=false overrides it.
+	envOut, _, err := runGonk(t, dir, map[string]string{"GONK_VALIDATE": "strict"}, "emit", "--all")
+	require.Error(t, err)
+	require.Empty(t, envOut)
+
+	overrideOut, overrideErr, err := runGonk(t, dir, map[string]string{"GONK_VALIDATE": "strict"}, "emit", "--all", "--validate=false")
+	require.NoError(t, err, "stderr=%s", overrideErr)
+	require.NotContains(t, overrideErr, "unmatched_glob")
+	_, err = pipeline.Parse(strings.NewReader(overrideOut))
+	require.NoError(t, err)
+
+	// 4. Hard error (unknown_cache) fails even under non-strict --validate=true with empty stdout.
+	gitfixture.WriteFile(t, dir, "apps/app/gonk.yaml", `
+steps:
+  test:
+    plugins:
+      - ./.buildkite/plugins/mise-cache:
+          dir: apps/app
+          name: mise_missing
+`)
+	errOut, errStderr, err := runGonk(t, dir, nil, "emit", "--all", "--validate=true")
+	require.Error(t, err)
+	require.Empty(t, errOut)
+	require.Contains(t, errStderr, "[ERROR] unknown_cache")
+
+	// 5. Clean manifest passes --validate=strict with no validation noise on stderr.
+	gitfixture.WriteFile(t, dir, "apps/app/gonk.yaml", `
+steps:
+  test:
+    plugins:
+      - ./.buildkite/plugins/mise-cache:
+          dir: apps/app
+          name: mise_app
+`)
+	cleanOut, cleanErr, err := runGonk(t, dir, nil, "emit", "--all", "--validate=strict", "--no-banner")
+	require.NoError(t, err, "stderr=%s", cleanErr)
+	require.Empty(t, cleanErr)
+	_, err = pipeline.Parse(strings.NewReader(cleanOut))
+	require.NoError(t, err)
+
+	// 6. Invalid GONK_VALIDATE fails fast.
+	_, badEnvErr, err := runGonk(t, dir, map[string]string{"GONK_VALIDATE": "maybe"}, "emit", "--all")
+	require.Error(t, err)
+	require.Contains(t, badEnvErr, "GONK_VALIDATE")
+}
+
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
