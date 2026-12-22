@@ -158,8 +158,11 @@ steps:
     env:
       GONK_FETCH_BASE: "true"
       GONK_SHADOW: "default-branch"
+      GONK_VALIDATE: "strict"
       GONK_ANNOTATE: "true"
-    command: gonk emit | buildkite-agent pipeline upload --no-interpolation
+    command: |
+      set -euo pipefail
+      gonk emit | buildkite-agent pipeline upload --no-interpolation
 ```
 
 If `gonk` is not preinstalled on your agent, install a pinned release right before piping:
@@ -171,15 +174,17 @@ steps:
     env:
       GONK_FETCH_BASE: "true"
       GONK_SHADOW: "default-branch"
+      GONK_VALIDATE: "strict"
       GONK_ANNOTATE: "true"
     command: |
+      set -euo pipefail
       curl -fsSL https://raw.githubusercontent.com/wolfeidau/gonk/main/install.sh | sh -s -- --version v0.1.0 --prefix "$$PWD/.gonk"
       "$$PWD/.gonk/bin/gonk" emit | buildkite-agent pipeline upload --no-interpolation
 ```
 
 With `GONK_ANNOTATE: "true"`, `gonk emit` pipes the collapsible `<details>` annotation straight to `buildkite-agent annotate` over stdin (no temp file needed) while keeping stdout pure YAML for `buildkite-agent pipeline upload --no-interpolation`. Add `GONK_PIPELINE_OUT`, `GONK_ANNOTATION_OUT`, and `GONK_SHADOW_OUT` plus `artifact_paths` only if you want those files archived on the build.
 
-Always pass `--no-interpolation` to `buildkite-agent pipeline upload` so Buildkite does not evaluate `$VAR` expressions inside emitted commands before the step runs.
+Always enable `set -euo pipefail` when piping `gonk emit` into `buildkite-agent pipeline upload` so a failure from `gonk emit` (such as `--validate=strict` or a manifest error) fails the step instead of exiting 0 on empty stdin. Always pass `--no-interpolation` to `buildkite-agent pipeline upload` so Buildkite does not evaluate `$VAR` expressions inside emitted commands before the step runs.
 
 ### 5. Roll out safely on GitHub and Buildkite
 
@@ -200,7 +205,7 @@ Always pass `--no-interpolation` to `buildkite-agent pipeline upload` so Buildki
 | :--- | :--- |
 | `gonk plan` | Inspect discovered projects, changed files, and selected or omitted steps (`--explain`, `--json`, `--changed-path`) |
 | `gonk run` | Execute selected steps locally in `depends_on` order (`--concurrency`, `--keep-going`, `--mise`) |
-| `gonk emit` | Emit Buildkite pipeline YAML or JSON and a collapsible `<details>` annotation (`--format`, `--annotation-out`, `--annotation-only`, `--shadow-out`) |
+| `gonk emit` | Emit Buildkite pipeline YAML or JSON and a collapsible `<details>` annotation (`--format`, `--validate`, `--annotation-out`, `--annotation-only`, `--shadow-out`) |
 | `gonk validate` | Statically check manifests, dependencies, input globs against repo files, and `.buildkite/cache.yml` plugin references (`--strict`, `--json`) |
 | `gonk mcp` | Run a read-only MCP stdio server exposing `gonk_graph`, `gonk_plan`, `gonk_simulate`, and `gonk_validate` |
 | `gonk version` | Print build version, commit, and timestamp |
@@ -229,6 +234,7 @@ Additional `gonk run` options:
 
 Additional `gonk emit` options:
 
+- `--validate[=false|true|strict]` / `GONK_VALIDATE`: statically validate the already-loaded graph and manifests before emitting (`true` aborts on errors and attaches warnings to stderr and the `<details>` annotation; `strict` aborts on errors or warnings before writing YAML)
 - `--annotate` / `GONK_ANNOTATE`: send the `<details>` annotation directly to `buildkite-agent annotate` via stdin (`--annotation-style` / `GONK_ANNOTATION_STYLE`, `--annotation-context` / `GONK_ANNOTATION_CONTEXT`)
 - `--pipeline-out` / `GONK_PIPELINE_OUT`, `--annotation-out` / `GONK_ANNOTATION_OUT`, `--shadow-out` / `GONK_SHADOW_OUT`: optional file outputs for Buildkite `artifact_paths`
 

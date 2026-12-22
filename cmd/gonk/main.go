@@ -20,6 +20,7 @@ import (
 	"github.com/wolfeidau/gonk/internal/graph"
 	"github.com/wolfeidau/gonk/internal/manifest"
 	"github.com/wolfeidau/gonk/internal/runner"
+	"github.com/wolfeidau/gonk/internal/validate"
 )
 
 var (
@@ -169,18 +170,36 @@ func (c *commonFlags) diffMode() (gitdiff.Mode, error) {
 	}
 }
 
+func loadGraphWithManifests(ctx context.Context, dir string, logger *slog.Logger) (*graph.Graph, []manifest.Loaded, error) {
+	g, err := discover.Discover(ctx, dir, logger)
+	if err != nil {
+		return nil, nil, fmt.Errorf("discovery failed: %w", err)
+	}
+	loaded, err := manifest.LoadAll(ctx, dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("manifest error: %w", err)
+	}
+	if err := manifest.ApplyLoaded(g, loaded, logger); err != nil {
+		return nil, nil, fmt.Errorf("manifest error: %w", err)
+	}
+	return g, loaded, nil
+}
+
 func resolvePlan(ctx context.Context, c *commonFlags, changedPaths []string, logger *slog.Logger) (*graph.Plan, error) {
-	mode, err := c.diffMode()
+	if _, err := c.diffMode(); err != nil {
+		return nil, err
+	}
+	g, _, err := loadGraphWithManifests(ctx, c.dir, logger)
 	if err != nil {
 		return nil, err
 	}
+	return resolvePlanFromGraph(ctx, c, g, changedPaths, logger)
+}
 
-	g, err := discover.Discover(ctx, c.dir, logger)
+func resolvePlanFromGraph(ctx context.Context, c *commonFlags, g *graph.Graph, changedPaths []string, logger *slog.Logger) (*graph.Plan, error) {
+	mode, err := c.diffMode()
 	if err != nil {
-		return nil, fmt.Errorf("discovery failed: %w", err)
-	}
-	if err := manifest.Apply(ctx, c.dir, g, logger); err != nil {
-		return nil, fmt.Errorf("manifest error: %w", err)
+		return nil, err
 	}
 
 	var diffRes gitdiff.Result
@@ -211,6 +230,13 @@ func resolvePlan(ctx context.Context, c *commonFlags, changedPaths []string, log
 		return nil, fmt.Errorf("plan resolution failed: %w", err)
 	}
 	return plan, nil
+}
+
+func rejectUnexpectedArgs(fs *flag.FlagSet) error {
+	if fs.NArg() == 0 {
+		return nil
+	}
+	return fmt.Errorf("unexpected positional arguments: %s (for optional-value flags such as --validate or --shadow, use --flag=value)", strings.Join(fs.Args(), " "))
 }
 
 func validateChangedPathFlags(c *commonFlags) error {
@@ -246,6 +272,9 @@ func runPlan(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	fs.Var(&changedPaths, "changed-path", "Simulate a changed repo-relative file path instead of running git diff (repeatable)")
 
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := rejectUnexpectedArgs(fs); err != nil {
 		return err
 	}
 	if len(changedPaths.values) > 0 {
@@ -301,6 +330,9 @@ func runExec(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := rejectUnexpectedArgs(fs); err != nil {
+		return err
+	}
 
 	c.maybePrintBanner(stderr)
 
@@ -353,6 +385,7 @@ type emitFlags struct {
 	annotationContext string
 	annotationStyle   string
 	shadowOut         string
+	validate          validateMode
 }
 
 func registerEmitFlags(fs *flag.FlagSet) (*emitFlags, error) {
@@ -364,8 +397,12 @@ func registerEmitFlags(fs *flag.FlagSet) (*emitFlags, error) {
 	if err != nil {
 		return nil, err
 	}
+	valMode, err := envValidate("GONK_VALIDATE")
+	if err != nil {
+		return nil, err
+	}
 
-	e := &emitFlags{}
+	e := &emitFlags{validate: valMode}
 	fs.StringVar(&e.format, "format", envString("GONK_FORMAT", string(emit.FormatYAML)), "Pipeline output format: yaml or json (env: GONK_FORMAT)")
 	fs.StringVar(&e.pipelineOut, "pipeline-out", envString("GONK_PIPELINE_OUT", ""), "Also write emitted pipeline to this file (env: GONK_PIPELINE_OUT)")
 	fs.StringVar(&e.annotationOut, "annotation-out", envString("GONK_ANNOTATION_OUT", ""), "Write Buildkite <details> Markdown annotation to this file (env: GONK_ANNOTATION_OUT)")
@@ -374,6 +411,7 @@ func registerEmitFlags(fs *flag.FlagSet) (*emitFlags, error) {
 	fs.StringVar(&e.annotationContext, "annotation-context", envString("GONK_ANNOTATION_CONTEXT", "gonk-plan"), "Buildkite annotation --context value (env: GONK_ANNOTATION_CONTEXT)")
 	fs.StringVar(&e.annotationStyle, "annotation-style", envString("GONK_ANNOTATION_STYLE", "info"), "Buildkite annotation --style value (env: GONK_ANNOTATION_STYLE)")
 	fs.StringVar(&e.shadowOut, "shadow-out", envString("GONK_SHADOW_OUT", ""), "Write structured JSON shadow report to this file when shadow mode is active (env: GONK_SHADOW_OUT)")
+	fs.Var(&e.validate, "validate", "Validate configuration before emitting: false, true, or strict (env: GONK_VALIDATE)")
 	return e, nil
 }
 
@@ -392,18 +430,60 @@ func runEmit(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := rejectUnexpectedArgs(fs); err != nil {
+		return err
+	}
 	if e.shadowOut != "" && !c.shadow.enabled() {
 		return fmt.Errorf("--shadow-out requires --shadow")
+	}
+	if _, err := c.diffMode(); err != nil {
+		return err
 	}
 
 	c.maybePrintBanner(stderr)
 
 	logger := c.logger(stderr)
-	plan, err := resolvePlan(ctx, c, nil, logger)
+	g, loaded, err := loadGraphWithManifests(ctx, c.dir, logger)
 	if err != nil {
 		return err
 	}
 
+	var valWarnings []string
+	if e.validate.enabled() {
+		valWarnings, err = validateBeforeEmit(ctx, g, loaded, e.validate, stderr)
+		if err != nil {
+			return err
+		}
+	}
+
+	plan, err := resolvePlanFromGraph(ctx, c, g, nil, logger)
+	if err != nil {
+		return err
+	}
+	plan.Warnings = append(plan.Warnings, valWarnings...)
+
+	return writeEmitOutputs(ctx, plan, e, stdout, stderr)
+}
+
+func validateBeforeEmit(ctx context.Context, g *graph.Graph, loaded []manifest.Loaded, mode validateMode, stderr io.Writer) ([]string, error) {
+	valRes, err := validate.CheckGraph(ctx, g.RootDir, g, loaded, mode.strict())
+	if err != nil {
+		return nil, err
+	}
+	if len(valRes.Issues) > 0 {
+		_, _ = io.WriteString(stderr, formatValidateText(valRes))
+	}
+	if !valRes.OK {
+		return nil, fmt.Errorf("validation failed: %d error(s), %d warning(s)", valRes.Errors, valRes.Warnings)
+	}
+	warnings := make([]string, 0, len(valRes.Issues))
+	for _, iss := range valRes.Issues {
+		warnings = append(warnings, formatValidateIssue(iss))
+	}
+	return warnings, nil
+}
+
+func writeEmitOutputs(ctx context.Context, plan *graph.Plan, e *emitFlags, stdout, stderr io.Writer) error {
 	annotation := emit.RenderAnnotation(plan)
 	if e.annotationOut != "" {
 		if err := writeOutputFile(e.annotationOut, []byte(annotation)); err != nil {
@@ -427,7 +507,7 @@ func runEmit(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	}
 
 	if e.annotationOnly {
-		_, err = io.WriteString(stdout, annotation)
+		_, err := io.WriteString(stdout, annotation)
 		return err
 	}
 

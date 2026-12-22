@@ -38,6 +38,9 @@ func runValidate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := rejectUnexpectedArgs(fs); err != nil {
+		return err
+	}
 
 	if !*noBanner {
 		printBanner(stderr)
@@ -82,22 +85,8 @@ func formatValidateText(res *validate.Result) string {
 	var b strings.Builder
 
 	for _, iss := range res.Issues {
-		tag := "WARN "
-		if iss.Severity == validate.SeverityError {
-			tag = "ERROR"
-		}
-		var meta []string
-		if iss.Step != "" {
-			meta = append(meta, "step: "+iss.Step)
-		}
-		if iss.Source != "" {
-			meta = append(meta, "source: "+iss.Source)
-		}
-		if len(meta) > 0 {
-			fmt.Fprintf(&b, "[%s] %s (%s): %s\n", tag, iss.Code, strings.Join(meta, ", "), iss.Message)
-		} else {
-			fmt.Fprintf(&b, "[%s] %s: %s\n", tag, iss.Code, iss.Message)
-		}
+		b.WriteString(formatValidateIssue(iss))
+		b.WriteByte('\n')
 	}
 
 	if len(res.Issues) > 0 {
@@ -114,6 +103,24 @@ func formatValidateText(res *validate.Result) string {
 		res.Warnings, pluralize(res.Warnings, "warning", "warnings"),
 	)
 	return b.String()
+}
+
+func formatValidateIssue(iss validate.Issue) string {
+	tag := "WARN "
+	if iss.Severity == validate.SeverityError {
+		tag = "ERROR"
+	}
+	var meta []string
+	if iss.Step != "" {
+		meta = append(meta, "step: "+iss.Step)
+	}
+	if iss.Source != "" {
+		meta = append(meta, "source: "+iss.Source)
+	}
+	if len(meta) > 0 {
+		return fmt.Sprintf("[%s] %s (%s): %s", tag, iss.Code, strings.Join(meta, ", "), iss.Message)
+	}
+	return fmt.Sprintf("[%s] %s: %s", tag, iss.Code, iss.Message)
 }
 
 func pluralize(n int, singular, plural string) string {

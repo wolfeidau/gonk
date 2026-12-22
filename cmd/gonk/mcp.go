@@ -24,6 +24,9 @@ func runMCP(ctx context.Context, args []string, stderr io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := rejectUnexpectedArgs(fs); err != nil {
+		return err
+	}
 
 	level := slog.LevelWarn
 	if *verbose {

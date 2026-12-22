@@ -62,6 +62,49 @@ func (s *shadowMode) active() bool {
 	}
 }
 
+type validateMode string
+
+const (
+	validateFalse  validateMode = "false"
+	validateTrue   validateMode = "true"
+	validateStrict validateMode = "strict"
+)
+
+func (v *validateMode) String() string {
+	if *v == "" {
+		return string(validateFalse)
+	}
+	return string(*v)
+}
+
+func (v *validateMode) Set(raw string) error {
+	val := strings.ToLower(strings.TrimSpace(raw))
+	switch val {
+	case "", "false", "0", "no":
+		*v = validateFalse
+	case "true", "1", "yes":
+		*v = validateTrue
+	case "strict":
+		*v = validateStrict
+	default:
+		return fmt.Errorf("invalid validate value %q (expected false, true, or strict)", raw)
+	}
+	return nil
+}
+
+// IsBoolFlag allows --validate without a value while still accepting --validate=strict.
+func (v *validateMode) IsBoolFlag() bool {
+	return true
+}
+
+func (v *validateMode) enabled() bool {
+	return *v == validateTrue || *v == validateStrict
+}
+
+func (v *validateMode) strict() bool {
+	return *v == validateStrict
+}
+
 func envString(key, fallback string) string {
 	if val, ok := os.LookupEnv(key); ok && val != "" {
 		return val
@@ -101,6 +144,18 @@ func envShadow(key string) (shadowMode, error) {
 	}
 	if err := mode.Set(val); err != nil {
 		return shadowFalse, fmt.Errorf("invalid %s=%q: %w", key, val, err)
+	}
+	return mode, nil
+}
+
+func envValidate(key string) (validateMode, error) {
+	mode := validateFalse
+	val, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(val) == "" {
+		return mode, nil
+	}
+	if err := mode.Set(val); err != nil {
+		return validateFalse, fmt.Errorf("invalid %s=%q: %w", key, val, err)
 	}
 	return mode, nil
 }
