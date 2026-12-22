@@ -25,7 +25,7 @@ curl -fsSL https://raw.githubusercontent.com/wolfeidau/gonk/main/install.sh | sh
 Or install a tagged release with Go 1.27+:
 
 ```sh
-go install github.com/wolfeidau/gonk/cmd/gonk@v0.1.0
+go install github.com/wolfeidau/gonk/cmd/gonk@v0.7.0
 ```
 
 <details>
@@ -34,7 +34,7 @@ go install github.com/wolfeidau/gonk/cmd/gonk@v0.1.0
 Pin a specific version or install prefix:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wolfeidau/gonk/main/install.sh | sh -s -- --version v0.1.0 --prefix ~/.local
+curl -fsSL https://raw.githubusercontent.com/wolfeidau/gonk/main/install.sh | sh -s -- --version v0.7.0 --prefix ~/.local
 ```
 
 Build from source:
@@ -52,7 +52,7 @@ Verify a downloaded release archive manually (each release publishes `.tar.gz`, 
 diff -u <(sha256sum gonk_linux_amd64.tar.gz | cut -d' ' -f1) gonk_linux_amd64.tar.gz.sha256
 
 # 2. Verify immutable GitHub Release asset attestation
-gh release verify-asset v0.1.0 gonk_linux_amd64.tar.gz --repo wolfeidau/gonk
+gh release verify-asset v0.7.0 gonk_linux_amd64.tar.gz --repo wolfeidau/gonk
 
 # 3. Verify keyless SLSA v1 provenance via Sigstore/Cosign
 cosign verify-blob-attestation \
@@ -178,7 +178,7 @@ steps:
       GONK_ANNOTATE: "true"
     command: |
       set -euo pipefail
-      curl -fsSL https://raw.githubusercontent.com/wolfeidau/gonk/main/install.sh | sh -s -- --version v0.1.0 --prefix "$$PWD/.gonk"
+      curl -fsSL https://raw.githubusercontent.com/wolfeidau/gonk/main/install.sh | sh -s -- --version v0.7.0 --prefix "$$PWD/.gonk"
       "$$PWD/.gonk/bin/gonk" emit | buildkite-agent pipeline upload --no-interpolation
 ```
 
