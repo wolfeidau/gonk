@@ -132,34 +132,62 @@ func (s *SecretList) decodeMapping(node *yaml.Node) error {
 	return nil
 }
 
-// Apply finds all gonk.yaml files under rootDir and merges them onto g in deterministic order.
-func Apply(ctx context.Context, rootDir string, g *graph.Graph, logger *slog.Logger) error {
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
-	}
+// Loaded pairs a parsed gonk.yaml manifest with its repo-relative directory and path.
+type Loaded struct {
+	Dir      string
+	RelPath  string
+	Manifest *Manifest
+}
+
+// LoadAll finds and parses all gonk.yaml files under rootDir in deterministic order.
+func LoadAll(ctx context.Context, rootDir string) ([]Loaded, error) {
 	absRoot, err := filepath.Abs(rootDir)
 	if err != nil {
-		return fmt.Errorf("failed to resolve root dir %q: %w", rootDir, err)
+		return nil, fmt.Errorf("failed to resolve root dir %q: %w", rootDir, err)
 	}
 
 	manifestDirs, err := findManifestDirs(ctx, absRoot)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
+	loaded := make([]Loaded, 0, len(manifestDirs))
 	for _, dir := range manifestDirs {
 		relPath := manifestRelPath(dir)
 		fullPath := filepath.Join(absRoot, filepath.FromSlash(relPath))
 		m, err := parseFile(fullPath)
 		if err != nil {
-			return fmt.Errorf("failed to parse %s: %w", relPath, err)
+			return nil, fmt.Errorf("failed to parse %s: %w", relPath, err)
 		}
-		if err := mergeManifest(g, dir, relPath, m); err != nil {
-			return fmt.Errorf("failed to apply %s: %w", relPath, err)
-		}
-		logger.Debug("applied manifest", "path", relPath)
+		loaded = append(loaded, Loaded{
+			Dir:      dir,
+			RelPath:  relPath,
+			Manifest: m,
+		})
 	}
+	return loaded, nil
+}
 
+// Apply finds all gonk.yaml files under rootDir and merges them onto g in deterministic order.
+func Apply(ctx context.Context, rootDir string, g *graph.Graph, logger *slog.Logger) error {
+	loaded, err := LoadAll(ctx, rootDir)
+	if err != nil {
+		return err
+	}
+	return ApplyLoaded(g, loaded, logger)
+}
+
+// ApplyLoaded merges previously loaded manifests onto g in order.
+func ApplyLoaded(g *graph.Graph, loaded []Loaded, logger *slog.Logger) error {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	for _, lm := range loaded {
+		if err := mergeManifest(g, lm.Dir, lm.RelPath, lm.Manifest); err != nil {
+			return fmt.Errorf("failed to apply %s: %w", lm.RelPath, err)
+		}
+		logger.Debug("applied manifest", "path", lm.RelPath)
+	}
 	return nil
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/wolfeidau/gonk/internal/gitfixture"
 	"github.com/wolfeidau/gonk/internal/graph"
 	gonkmcp "github.com/wolfeidau/gonk/internal/mcp"
+	"github.com/wolfeidau/gonk/internal/validate"
 )
 
 func isolateGitEnv(t *testing.T) {
@@ -124,9 +125,9 @@ func TestListToolsAreReadOnly(t *testing.T) {
 	for _, tool := range res.Tools {
 		byName[tool.Name] = tool
 	}
-	require.Len(t, byName, 3)
+	require.Len(t, byName, 4)
 
-	for _, name := range []string{"gonk_graph", "gonk_plan", "gonk_simulate"} {
+	for _, name := range []string{"gonk_graph", "gonk_plan", "gonk_simulate", "gonk_validate"} {
 		tool, ok := byName[name]
 		require.True(t, ok, "missing tool %s", name)
 		require.NotNil(t, tool.Annotations)
@@ -352,4 +353,34 @@ steps:
 	require.NotNil(t, deployStep)
 	require.Equal(t, []string{".buildkite/deploy/**", "apps/svc/gonk.yaml"}, deployStep.EffectiveInputs.Include)
 	require.Equal(t, []string{".buildkite/**", "gonk.yaml", "!.buildkite/deploy/**"}, deployStep.EffectiveInputs.GlobalInclude)
+}
+
+func TestGonkValidateTool(t *testing.T) {
+	isolateGitEnv(t)
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, ".buildkite/plugins/mise-cache/plugin.yml", "name: mise-cache\n")
+	gitfixture.WriteFile(t, dir, ".buildkite/cache.yml", "caches:\n  - name: mise\n")
+	gitfixture.WriteFile(t, dir, "apps/svc/go.mod", "module example.com/svc\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "apps/svc/main.go", "package main\nfunc main() {}\n")
+	gitfixture.WriteFile(t, dir, "apps/svc/gonk.yaml", `
+add_inputs:
+  - "missing-dir/**"
+steps:
+  test:
+    plugins:
+      - ./.buildkite/plugins/mise-cache:
+          dir: apps/svc
+          name: mise_missing
+`)
+
+	session := connectClient(t, dir)
+	res, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+		Name:      "gonk_validate",
+		Arguments: map[string]any{"strict": true},
+	})
+	require.NoError(t, err)
+	out := decodeStructured[validate.Result](t, res)
+	require.False(t, out.OK)
+	require.Equal(t, 1, out.Errors)
+	require.Equal(t, 1, out.Warnings)
 }
