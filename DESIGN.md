@@ -5,7 +5,7 @@
 ## Goals
 
 - Local and CI parity: one binary decides what changed and runs the exact same commands locally (`gonk run`, `gonk plan`) and in Buildkite (`gonk emit | buildkite-agent pipeline upload`).
-- Low boilerplate with explicit escape hatches: default to conventions for Go, Terraform, and Bun apps, layered with small per-app override manifests rather than one central mega-config.
+- Low boilerplate with explicit escape hatches: default to conventions for Go, Terraform, Bun, and Rust apps, layered with small per-app override manifests rather than one central mega-config.
 - Safe skipping without silent misses: fail open on any git or config ambiguity, default to full runs on `main` and tags, and support shadow-mode telemetry to measure skip accuracy before trusting it.
 - Transparent decisions: every run (and Buildkite annotation) explains the resolved base ref, changed files, and why each step ran or was omitted.
 - Self-contained monorepo: host the `gonk` CLI alongside realistic sample apps (Go, Terraform, Bun), each owning its own local config and `mise` tool pins (`mise.toml` + `mise.lock`).
@@ -46,6 +46,7 @@ Scans the repository for apps by marker files and builds a plain `Graph` of apps
 - Go (`go.mod`, `go.work`): discovers Go modules and internal/shared package dependencies via `go list -deps`. Default steps: `lint`, `test`, and `build` (using `goreleaser build --snapshot --clean --single-target` when `.goreleaser.yaml` is present, otherwise `go build`).
 - Terraform (`*.tf`): distinguishes root modules from reusable `modules/`, parses `module` `source` paths to link shared modules to affected root stacks. Default steps: read-only `fmt`, `validate`, and `tflint`. Credentialed `plan` and gated `apply` (with `concurrency: 1` and per-stack `concurrency_group`) are opt-in via the app's override manifest.
 - Bun (`package.json` + `bun.lock`): discovers packages and workspace links. Default steps: `typecheck`, `test`, and `build` when matching scripts exist in `package.json`.
+- Rust (`Cargo.toml`): parses standalone crates and Cargo workspaces in pure Go (`github.com/BurntSushi/toml`), tracing transitive local `path` and `[workspace.dependencies]` edges while isolating nested sibling crates. Default steps: `fmt`, `lint` (`clippy`), and `test` (scoped with `-p <package>` in workspaces).
 
 Conventions only auto-enable read-only, local-safe checks. Anything that mutates cloud infrastructure, spends paid API keys, or publishes releases requires explicit opt-in in the override manifest.
 
@@ -108,6 +109,7 @@ gonk/
 │   ├── shared-go/            # Shared Go library imported via local replace
 │   ├── go-app/               # Go sample (lint, test, goreleaser snapshot, mise.toml)
 │   ├── bun-app/              # Bun/TS workspace sample (typecheck, test, build, mise.toml)
+│   ├── rust-app/             # Cargo workspace sample (fmt, clippy, test, mise.toml)
 │   └── terraform-app/        # Terraform sample (fmt, validate, tflint, plan/apply, mise.toml)
 └── docs/
     ├── buildkite-if-changed-audit.md

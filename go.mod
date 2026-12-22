@@ -4,6 +4,7 @@ go 1.27.0
 
 require (
 	drjosh.dev/zzglob v0.4.3
+	github.com/BurntSushi/toml v1.6.0
 	github.com/buildkite/go-pipeline v0.21.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/stretchr/testify v1.12.1

@@ -25,6 +25,7 @@ var skippedDirs = map[string]struct{}{
 	".git":         {},
 	"vendor":       {},
 	"node_modules": {},
+	"target":       {},
 	"dist":         {},
 	"testdata":     {},
 }

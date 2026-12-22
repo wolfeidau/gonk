@@ -2,6 +2,7 @@
 **/dist/
 **/.terraform/
 **/node_modules/
+**/target/
 **/.tmp-typecheck/
 **/terraform.tfstate*
 coverage.out

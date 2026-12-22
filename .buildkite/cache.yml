@@ -71,3 +71,12 @@ caches:
       - { checksum: ["examples/bun-app/mise.toml", "examples/bun-app/mise.lock", ".buildkite/plugins/mise-cache/hooks/*"] }
     target_paths:
       - ~/.cache/gonk-mise_bun_app
+  - name: mise_rust_app
+    cache_key:
+      - gonk-mise-rust-app-v1
+      - { agent: os }
+      - { agent: arch }
+      - { env: MISE_VERSION }
+      - { checksum: ["examples/rust-app/mise.toml", "examples/rust-app/mise.lock", ".buildkite/plugins/mise-cache/hooks/*"] }
+    target_paths:
+      - ~/.cache/gonk-mise_rust_app

@@ -62,6 +62,7 @@ var walkSkippedDirs = map[string]struct{}{
 	".terraform":   {},
 	"vendor":       {},
 	"node_modules": {},
+	"target":       {},
 	"dist":         {},
 }
 

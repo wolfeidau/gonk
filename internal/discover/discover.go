@@ -18,6 +18,7 @@ var skippedDirs = map[string]struct{}{
 	".terraform":   {},
 	"vendor":       {},
 	"node_modules": {},
+	"target":       {},
 	"dist":         {},
 	"testdata":     {},
 }
@@ -27,6 +28,7 @@ type repoScan struct {
 	goModDirs       []string
 	terraformDirs   []string
 	packageJSONDirs []string
+	cargoTomlDirs   []string
 }
 
 // Discover scans rootDir for supported project conventions (Go, Terraform, and Bun)
@@ -57,6 +59,7 @@ func Discover(ctx context.Context, rootDir string, logger *slog.Logger) (*graph.
 	discoverGo(ctx, g, scan, usedNames, logger)
 	discoverTerraform(g, scan, usedNames, logger)
 	discoverBun(g, scan, usedNames, logger)
+	discoverRust(g, scan, usedNames, logger)
 
 	return g, nil
 }
@@ -87,6 +90,7 @@ func scanRepo(ctx context.Context, absRoot string) (*repoScan, error) {
 	slices.SortFunc(scan.goModDirs, compareRepoDirs)
 	slices.SortFunc(scan.terraformDirs, compareRepoDirs)
 	slices.SortFunc(scan.packageJSONDirs, compareRepoDirs)
+	slices.SortFunc(scan.cargoTomlDirs, compareRepoDirs)
 	return scan, nil
 }
 
@@ -102,6 +106,8 @@ func recordMarkerFile(absRoot, fullPath, name string, scan *repoScan, tfSeen map
 		scan.goModDirs = append(scan.goModDirs, dir)
 	case name == "package.json":
 		scan.packageJSONDirs = append(scan.packageJSONDirs, dir)
+	case name == "Cargo.toml":
+		scan.cargoTomlDirs = append(scan.cargoTomlDirs, dir)
 	case strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json"):
 		if _, ok := tfSeen[dir]; !ok {
 			tfSeen[dir] = struct{}{}

@@ -2,9 +2,9 @@
 
 # gonk
 
-`gonk` is a local-first build runner and dynamic Buildkite pipeline generator for Go, Terraform, and Bun repositories.
+`gonk` is a local-first build runner and dynamic Buildkite pipeline generator for Go, Terraform, Bun, and Rust repositories.
 
-- Discovers targets and builds a `depends_on` task graph: scans `go.mod`, `*.tf`, and `package.json` (`bun.lock`), traces local module/workspace dependencies and per-app `mise.toml` tool pins, and merges small per-app `gonk.yaml` overrides.
+- Discovers targets and builds a `depends_on` task graph: scans `go.mod`, `*.tf`, `package.json` (`bun.lock`), and `Cargo.toml`, traces local module/workspace/crate dependencies and per-app `mise.toml` tool pins, and merges small per-app `gonk.yaml` overrides.
 - Runs conditional execution without silent skips: applies `if_changed`-style glob matching (`zzglob`) over a fixed Git diff engine (`--no-renames`, `-c core.quotePath=false -z`, explicit base-ref fetch, full runs on `main`/tags/rebuilds, fail-open on ambiguity, and shadow mode).
 - Executes the same graph locally and on Buildkite: `gonk run` runs selected steps locally in `depends_on` order (ignoring CI-only plugins, queues, and secrets), while `gonk emit` omits unmatched steps, prunes dangling `depends_on` edges, posts a collapsible `<details>` annotation, and pipes valid Buildkite YAML into `buildkite-agent pipeline upload --no-interpolation`.
 
@@ -78,7 +78,7 @@ Run `gonk plan --explain` from the root of your repository:
 gonk plan --explain
 ```
 
-`gonk` scans for `go.mod`, `*.tf`, and `package.json` (with `bun.lock` or `bun.lockb`), traces local dependencies across modules and workspaces, and explains which steps match your current Git changes (committed branch diff plus staged, unstaged, and untracked files locally).
+`gonk` scans for `go.mod`, `*.tf`, `package.json` (with `bun.lock` or `bun.lockb`), and `Cargo.toml`, traces local dependencies across modules, workspaces, and crates, and explains which steps match your current Git changes (committed branch diff plus staged, unstaged, and untracked files locally).
 
 To inspect every discovered target regardless of your current diff, or simulate which steps would run for hypothetical file changes without editing files:
 
@@ -277,6 +277,7 @@ Run `gonk <command> --help` for the full flag list.
 | Go | `go.mod` | `GOPROXY=off go list -e -deps` for local repo modules (`replace` / `go.work`) | `lint` (`golangci-lint` if `.golangci.{yml,yaml}` exists, else `go vet`), `test` (`go test -race -count=1 ./...`), `build` (`goreleaser build --snapshot --clean --single-target` if `.goreleaser.{yml,yaml}` exists, else `go build ./...`) |
 | Terraform | `*.tf` (excluding `modules/` directories as standalone stacks) | Recursive local HCL `module { source = "..." }` resolution | `fmt` (`terraform fmt -check -recursive -diff`), `validate` (`terraform init -backend=false -input=false && terraform validate` in an isolated temporary `TF_DATA_DIR`), `tflint` |
 | Bun | `package.json` with `bun.lock` or `bun.lockb` (including `workspaces`) | Transitive `workspace:*` package graph | `typecheck`, `test`, `build` (only for scripts declared in `package.json`) |
+| Rust | `Cargo.toml` (standalone crates, virtual workspaces, and root-package workspaces) | Transitive local `path` and `[workspace.dependencies]` crate graph across dependencies, dev-dependencies, build-dependencies, and target tables | `fmt` (`cargo fmt --check`), `lint` (`cargo clippy --all-targets -- -D warnings`), `test` (`cargo test`), scoped with `-p <package>` inside workspaces |
 
 Supported `gonk.yaml` fields:
 
@@ -292,7 +293,8 @@ This repository dogfoods `gonk` on Buildkite ([.buildkite/pipeline.yml](.buildki
 
 - `examples/shared-go` + `examples/go-app` ([examples/go-app/gonk.yaml](examples/go-app/gonk.yaml)): local `replace` dependency traced by `go list -deps`, snapshot builds via [.goreleaser.yaml](examples/go-app/.goreleaser.yaml), and cross-language trigger `examples/api/**`.
 - `examples/terraform-app` ([examples/terraform-app/gonk.yaml](examples/terraform-app/gonk.yaml)): root stack sourcing [examples/terraform-app/modules/label/main.tf](examples/terraform-app/modules/label/main.tf), read-only defaults (`fmt`, `validate`, `tflint`), plus opt-in `plan` and gated `apply`.
-- `examples/bun-app` ([examples/bun-app/package.json](examples/bun-app/package.json)): Bun workspace linking `packages/shared` into `apps/web`, sharing the `examples/api/**` trigger with `examples/go-app`.
+- `examples/bun-app` ([examples/bun-app/package.json](examples/bun-app/package.json)): Bun workspace linking `packages/shared` into `apps/web`, sharing the `examples/api/**` trigger with `examples/go-app` and `examples/rust-app`.
+- `examples/rust-app` ([examples/rust-app/Cargo.toml](examples/rust-app/Cargo.toml)): Cargo virtual workspace linking `crates/greeter` into `crates/cli` via `[workspace.dependencies]`, sharing the `examples/api/**` trigger with `examples/go-app` and `examples/bun-app`.
 
 To work on `gonk` itself, install the pinned toolchain with `mise` and run the verification suite:
 
