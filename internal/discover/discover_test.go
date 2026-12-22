@@ -50,7 +50,7 @@ func TestDiscoverGoModuleWithGoreleaserAndGolangCI(t *testing.T) {
 
 	require.Equal(t, "go test -race -count=1 ./...", byKey["mytool-test"].Command)
 
-	require.Equal(t, "goreleaser release --snapshot --clean", byKey["mytool-build"].Command)
+	require.Equal(t, "goreleaser build --snapshot --clean --single-target", byKey["mytool-build"].Command)
 	require.Contains(t, byKey["mytool-build"].Inputs.Include, ".goreleaser.{yml,yaml}")
 
 	// Verify editing .goreleaser.yaml triggers ONLY build, not lint/test.
@@ -123,7 +123,7 @@ func TestDiscoverNestedGoModulesIsolateInputs(t *testing.T) {
 	for _, s := range plan.SelectedSteps {
 		require.Equal(t, "go-app", s.App)
 	}
-	require.Equal(t, "goreleaser release --snapshot --clean", plan.SelectedSteps[2].Command)
+	require.Equal(t, "goreleaser build --snapshot --clean --single-target", plan.SelectedSteps[2].Command)
 }
 
 func TestDiscoverGoListDepsTracesSharedInternalPackages(t *testing.T) {

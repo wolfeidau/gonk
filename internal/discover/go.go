@@ -219,7 +219,7 @@ func goBuildConfig(dir string, baseInclude []string, hasGoreleaser bool) (string
 		return "go build ./...", inc
 	}
 	inc = append(inc, prefixGlob(dir, ".goreleaser.{yml,yaml}"))
-	return "goreleaser release --snapshot --clean", inc
+	return "goreleaser build --snapshot --clean --single-target", inc
 }
 
 func newConventionStep(appName, action, dir, command string, include, exclude []string) *graph.Step {

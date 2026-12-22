@@ -138,7 +138,7 @@ func TestCLIPlanExplainAndJSON(t *testing.T) {
 	require.Contains(t, stdout, "alpha (kind=go, dir=apps/alpha, source=discovered+manifest, manifest=apps/alpha/gonk.yaml)")
 	require.Contains(t, stdout, "beta (kind=go, dir=apps/beta, source=discovered+manifest, manifest=apps/beta/gonk.yaml)")
 	require.Contains(t, stdout, "[RUN ] alpha-build:")
-	require.Contains(t, stdout, "goreleaser release --snapshot --clean")
+	require.Contains(t, stdout, "goreleaser build --snapshot --clean --single-target")
 	require.Contains(t, stdout, "[OMIT] beta-test:")
 
 	// JSON output via --dir and --only
