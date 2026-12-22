@@ -201,7 +201,8 @@ Always pass `--no-interpolation` to `buildkite-agent pipeline upload` so Buildki
 | `gonk plan` | Inspect discovered projects, changed files, and selected or omitted steps (`--explain`, `--json`, `--changed-path`) |
 | `gonk run` | Execute selected steps locally in `depends_on` order (`--concurrency`, `--keep-going`) |
 | `gonk emit` | Emit Buildkite pipeline YAML or JSON and a collapsible `<details>` annotation (`--format`, `--annotation-out`, `--annotation-only`, `--shadow-out`) |
-| `gonk mcp` | Run a read-only MCP stdio server exposing `gonk_graph`, `gonk_plan`, and `gonk_simulate` |
+| `gonk validate` | Statically check manifests, dependencies, input globs against repo files, and `.buildkite/cache.yml` plugin references (`--strict`, `--json`) |
+| `gonk mcp` | Run a read-only MCP stdio server exposing `gonk_graph`, `gonk_plan`, `gonk_simulate`, and `gonk_validate` |
 | `gonk version` | Print build version, commit, and timestamp |
 
 Common flags and environment variables (CLI flags override `GONK_*` env vars):
@@ -227,7 +228,7 @@ Additional `gonk emit` options:
 
 Read-only MCP server for coding agents (`gonk mcp`):
 
-- Exposes `gonk_graph`, `gonk_plan` (offline, never fetches remotes), and `gonk_simulate` over stdio with `ReadOnlyHint: true`. Configure an MCP client with command `gonk` and args `["mcp", "--dir", "/path/to/repo"]`.
+- Exposes `gonk_graph`, `gonk_plan` (offline, never fetches remotes), `gonk_simulate`, and `gonk_validate` over stdio with `ReadOnlyHint: true`. Configure an MCP client with command `gonk` and args `["mcp", "--dir", "/path/to/repo"]`.
 
 Run `gonk <command> --help` for the full flag list.
 

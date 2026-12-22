@@ -414,24 +414,34 @@ func compileGlobs(patterns []string) ([]compiledGlob, error) {
 	return out, nil
 }
 
+// ParseGlobalInputPattern parses a global_inputs pattern (supporting a leading !
+// negation) and returns the compiled zzglob pattern and whether it is negated.
+func ParseGlobalInputPattern(raw string) (*zzglob.Pattern, bool, error) {
+	expr := raw
+	negated := false
+	if trimmed, ok := strings.CutPrefix(raw, "!"); ok {
+		negated = true
+		expr = trimmed
+		if expr == "" {
+			return nil, false, fmt.Errorf("pattern %q: empty negated pattern", raw)
+		}
+	}
+	p, err := zzglob.Parse(expr)
+	if err != nil {
+		return nil, false, fmt.Errorf("pattern %q: %w", raw, err)
+	}
+	return p, negated, nil
+}
+
 func compileGlobalInputGlobs(patterns []string) ([]compiledGlob, error) {
 	if len(patterns) == 0 {
 		return nil, nil
 	}
 	out := make([]compiledGlob, 0, len(patterns))
 	for _, raw := range patterns {
-		expr := raw
-		negated := false
-		if trimmed, ok := strings.CutPrefix(raw, "!"); ok {
-			negated = true
-			expr = trimmed
-			if expr == "" {
-				return nil, fmt.Errorf("pattern %q: empty negated pattern", raw)
-			}
-		}
-		p, err := zzglob.Parse(expr)
+		p, negated, err := ParseGlobalInputPattern(raw)
 		if err != nil {
-			return nil, fmt.Errorf("pattern %q: %w", raw, err)
+			return nil, err
 		}
 		out = append(out, compiledGlob{raw: raw, pattern: p, negated: negated})
 	}

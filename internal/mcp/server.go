@@ -13,6 +13,7 @@ import (
 	"github.com/wolfeidau/gonk/internal/gitdiff"
 	"github.com/wolfeidau/gonk/internal/graph"
 	"github.com/wolfeidau/gonk/internal/manifest"
+	"github.com/wolfeidau/gonk/internal/validate"
 )
 
 // Options configures the read-only gonk MCP server.
@@ -67,6 +68,11 @@ type SimulateInput struct {
 	Only         []string `json:"only,omitempty" jsonschema:"Limit selection to specific app names or step keys"`
 }
 
+// ValidateInput configures the gonk_validate tool.
+type ValidateInput struct {
+	Strict bool `json:"strict,omitempty" jsonschema:"Treat warnings such as unmatched globs as validation failures"`
+}
+
 type handler struct {
 	dir    string
 	logger *slog.Logger
@@ -115,6 +121,12 @@ func NewServer(opts Options) *sdkmcp.Server {
 		Description: "Simulate which gonk steps would run or be omitted if specific repo-relative paths changed, without modifying files or invoking git.",
 		Annotations: readOnlyAnnotations("Simulate changed paths in gonk"),
 	}, h.handleSimulate)
+
+	sdkmcp.AddTool(server, &sdkmcp.Tool{
+		Name:        "gonk_validate",
+		Description: "Statically validate gonk.yaml manifests, step dependencies, input globs against repository files, and Buildkite cache plugin references without running steps.",
+		Annotations: readOnlyAnnotations("Validate gonk configuration"),
+	}, h.handleValidate)
 
 	return server
 }
@@ -273,6 +285,18 @@ func (h *handler) handleSimulate(ctx context.Context, _ *sdkmcp.CallToolRequest,
 		return nil, nil, fmt.Errorf("plan resolution failed: %w", err)
 	}
 	return nil, normalizePlanForJSON(plan), nil
+}
+
+func (h *handler) handleValidate(ctx context.Context, _ *sdkmcp.CallToolRequest, input ValidateInput) (*sdkmcp.CallToolResult, *validate.Result, error) {
+	res, err := validate.Check(ctx, validate.Options{
+		Dir:    h.dir,
+		Strict: input.Strict,
+		Logger: h.logger,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, res, nil
 }
 
 func normalizePlanForJSON(p *graph.Plan) *graph.Plan {

@@ -19,6 +19,7 @@ import (
 	"github.com/wolfeidau/gonk/internal/gitdiff"
 	"github.com/wolfeidau/gonk/internal/gitfixture"
 	"github.com/wolfeidau/gonk/internal/graph"
+	"github.com/wolfeidau/gonk/internal/validate"
 )
 
 var gonkBin string
@@ -796,7 +797,7 @@ func TestMCPStdioRealBinary(t *testing.T) {
 
 	listRes, err := session.ListTools(ctx, nil)
 	require.NoError(t, err)
-	require.Len(t, listRes.Tools, 3)
+	require.Len(t, listRes.Tools, 4)
 
 	simRes, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
 		Name: "gonk_simulate",
@@ -817,6 +818,58 @@ func TestMCPStdioRealBinary(t *testing.T) {
 
 	require.NoError(t, session.Close())
 	require.NotContains(t, stderr.String(), "____", "banner must not be written during gonk mcp")
+}
+
+func TestCLIValidateRealBinary(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, ".buildkite/plugins/mise-cache/plugin.yml", "name: mise-cache\n")
+	gitfixture.WriteFile(t, dir, ".buildkite/cache.yml", "caches:\n  - name: mise_app\n")
+	gitfixture.WriteFile(t, dir, "apps/app/go.mod", "module example.com/app\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "apps/app/main.go", "package main\nfunc main() {}\n")
+	gitfixture.WriteFile(t, dir, "apps/app/gonk.yaml", `
+add_inputs:
+  - "typo-dir/**"
+steps:
+  test:
+    plugins:
+      - ./.buildkite/plugins/mise-cache:
+          dir: apps/app
+          name: mise_app
+`)
+
+	// Unmatched glob is a warning by default -> exits 0 and prints summary.
+	stdout, stderr, err := runGonk(t, dir, nil, "validate")
+	require.NoError(t, err, "stdout=%s stderr=%s", stdout, stderr)
+	require.Contains(t, stdout, "[WARN ] unmatched_glob")
+	require.Contains(t, stdout, "gonk validate: OK (0 errors, 1 warning)")
+
+	// --strict fails on warnings and keeps stdout pure JSON under --json.
+	jsonOut, stderr, err := runGonk(t, dir, nil, "validate", "--strict", "--json")
+	require.Error(t, err)
+	require.Contains(t, stderr, "validation failed")
+	var strictRes validate.Result
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &strictRes))
+	require.False(t, strictRes.OK)
+	require.Equal(t, 0, strictRes.Errors)
+	require.Equal(t, 1, strictRes.Warnings)
+
+	// GONK_STRICT=true also enforces strict mode.
+	_, _, err = runGonk(t, dir, map[string]string{"GONK_STRICT": "true"}, "validate")
+	require.Error(t, err)
+
+	// Missing Buildkite cache reference fails even without --strict.
+	gitfixture.WriteFile(t, dir, "apps/app/gonk.yaml", `
+steps:
+  test:
+    plugins:
+      - ./.buildkite/plugins/mise-cache:
+          dir: apps/app
+          name: mise_missing
+`)
+	errOut, _, err := runGonk(t, dir, nil, "validate")
+	require.Error(t, err)
+	require.Contains(t, errOut, "[ERROR] unknown_cache")
+	require.Contains(t, errOut, "gonk validate: FAILED (1 error, 0 warnings)")
 }
 
 type syncBuffer struct {

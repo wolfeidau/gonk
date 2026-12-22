@@ -59,6 +59,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runExec(ctx, args[1:], stdout, stderr)
 	case "emit":
 		return runEmit(ctx, args[1:], stdout, stderr)
+	case "validate":
+		return runValidate(ctx, args[1:], stdout, stderr)
 	case "mcp":
 		return runMCP(ctx, args[1:], stderr)
 	case "version", "--version", "-v":
@@ -80,11 +82,12 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprint(w, `Usage: gonk <command> [flags]
 
 Commands:
-  plan     Inspect discovered projects, changed files, and selected/omitted steps
-  run      Execute selected steps locally in depends_on order
-  emit     Emit Buildkite pipeline YAML/JSON and collapsible <details> annotation
-  mcp      Run a read-only MCP stdio server for coding agents
-  version  Print build version metadata
+  plan      Inspect discovered projects, changed files, and selected/omitted steps
+  run       Execute selected steps locally in depends_on order
+  emit      Emit Buildkite pipeline YAML/JSON and collapsible <details> annotation
+  validate  Check manifests, dependencies, input globs, and Buildkite cache references
+  mcp       Run a read-only MCP stdio server for coding agents
+  version   Print build version metadata
 
 Run "gonk <command> --help" for command-specific flags.
 `)
