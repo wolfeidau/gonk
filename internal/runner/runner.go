@@ -27,6 +27,8 @@ type Options struct {
 	Env         []string
 	KeepGoing   bool
 	Verbose     bool
+	MiseIsolate bool
+	MiseBin     string
 	Logger      *slog.Logger
 }
 
@@ -49,7 +51,23 @@ func Run(ctx context.Context, steps []*graph.Step, opts Options) ([]StepResult, 
 		return nil, err
 	}
 
-	s := newScheduler(steps, normalizeOptions(opts))
+	opts = normalizeOptions(opts)
+
+	var stepEnvs map[string][]string
+	if opts.MiseIsolate {
+		resolver, err := newMiseResolver(opts.RootDir, opts.MiseBin, opts.Env, opts.Logger)
+		if err != nil {
+			return nil, err
+		}
+		defer resolver.close()
+
+		stepEnvs, err = resolver.resolveAll(ctx, steps)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	s := newScheduler(steps, opts, stepEnvs)
 	return s.execute(ctx)
 }
 
@@ -80,6 +98,7 @@ type completion struct {
 type scheduler struct {
 	steps         []*graph.Step
 	opts          Options
+	stepEnvs      map[string][]string
 	byKey         map[string]*graph.Step
 	indexByKey    map[string]int
 	remainingDeps map[string]int
@@ -95,10 +114,11 @@ type scheduler struct {
 	errs          []error
 }
 
-func newScheduler(steps []*graph.Step, opts Options) *scheduler {
+func newScheduler(steps []*graph.Step, opts Options, stepEnvs map[string][]string) *scheduler {
 	s := &scheduler{
 		steps:         steps,
 		opts:          opts,
+		stepEnvs:      stepEnvs,
 		byKey:         make(map[string]*graph.Step, len(steps)),
 		indexByKey:    make(map[string]int, len(steps)),
 		remainingDeps: make(map[string]int, len(steps)),
@@ -184,11 +204,15 @@ func (s *scheduler) dispatchReady(runCtx context.Context) {
 
 func (s *scheduler) launch(runCtx context.Context, key string) {
 	step := s.byKey[key]
+	stepBaseEnv := s.opts.Env
+	if s.stepEnvs != nil {
+		stepBaseEnv = s.stepEnvs[step.Key]
+	}
 	s.running++
 	s.opts.Logger.Info("starting step", "key", step.Key, "dir", step.Dir, "command", step.Command)
 	go func() {
 		start := time.Now()
-		outBytes, errBytes, err := execStep(runCtx, s.opts.RootDir, step, s.opts.Env, s.opts.Stdout, s.opts.Stderr, s.opts.Verbose, &s.outMu)
+		outBytes, errBytes, err := execStep(runCtx, s.opts.RootDir, step, stepBaseEnv, s.opts.Stdout, s.opts.Stderr, s.opts.Verbose, &s.outMu)
 		s.doneCh <- completion{
 			key:      step.Key,
 			duration: time.Since(start),
@@ -275,14 +299,7 @@ func execStep(ctx context.Context, rootDir string, step *graph.Step, baseEnv []s
 		env = slices.Clone(env)
 	}
 	if len(step.Env) > 0 {
-		keys := make([]string, 0, len(step.Env))
-		for k := range step.Env {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			env = append(env, k+"="+step.Env[k])
-		}
+		env = mergeEnvMap(env, step.Env)
 	}
 	cmd.Env = env
 
