@@ -43,7 +43,7 @@ discover (conventions) ──▶ manifest (per-app overrides) ──▶ gitdiff 
 ### 1. Discovery (`internal/discover`)
 
 Scans the repository for apps by marker files and builds a plain `Graph` of apps, steps, watched input globs, and cross-app dependency edges:
-- Go (`go.mod`, `go.work`): discovers Go modules and internal/shared package dependencies via `go list -deps`. Default steps: `lint`, `test`, and `build` (using `goreleaser release --snapshot --clean` when `.goreleaser.yaml` is present, otherwise `go build`).
+- Go (`go.mod`, `go.work`): discovers Go modules and internal/shared package dependencies via `go list -deps`. Default steps: `lint`, `test`, and `build` (using `goreleaser build --snapshot --clean --single-target` when `.goreleaser.yaml` is present, otherwise `go build`).
 - Terraform (`*.tf`): distinguishes root modules from reusable `modules/`, parses `module` `source` paths to link shared modules to affected root stacks. Default steps: read-only `fmt`, `validate`, and `tflint`. Credentialed `plan` and gated `apply` (with `concurrency: 1` and per-stack `concurrency_group`) are opt-in via the app's override manifest.
 - Bun (`package.json` + `bun.lock`): discovers packages and workspace links. Default steps: `typecheck`, `test`, and `build` when matching scripts exist in `package.json`.
 

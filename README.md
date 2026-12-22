@@ -250,7 +250,7 @@ Run `gonk <command> --help` for the full flag list.
 
 | Ecosystem | Marker files | Dependency tracing | Default steps |
 | :--- | :--- | :--- | :--- |
-| Go | `go.mod` | `GOPROXY=off go list -e -deps` for local repo modules (`replace` / `go.work`) | `lint` (`golangci-lint` if `.golangci.{yml,yaml}` exists, else `go vet`), `test` (`go test -race -count=1 ./...`), `build` (`goreleaser release --snapshot --clean` if `.goreleaser.{yml,yaml}` exists, else `go build ./...`) |
+| Go | `go.mod` | `GOPROXY=off go list -e -deps` for local repo modules (`replace` / `go.work`) | `lint` (`golangci-lint` if `.golangci.{yml,yaml}` exists, else `go vet`), `test` (`go test -race -count=1 ./...`), `build` (`goreleaser build --snapshot --clean --single-target` if `.goreleaser.{yml,yaml}` exists, else `go build ./...`) |
 | Terraform | `*.tf` (excluding `modules/` directories as standalone stacks) | Recursive local HCL `module { source = "..." }` resolution | `fmt`, `validate`, `tflint` |
 | Bun | `package.json` with `bun.lock` or `bun.lockb` (including `workspaces`) | Transitive `workspace:*` package graph | `typecheck`, `test`, `build` (only for scripts declared in `package.json`) |
 
