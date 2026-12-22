@@ -219,21 +219,19 @@ func checkDependencies(g *graph.Graph, stepSources map[string]string, res *Resul
 		}
 	}
 
-	cleanEnabled := make([]*graph.Step, 0, len(enabledSteps))
-	seenClean := make(map[string]struct{}, len(enabledSteps))
+	enabledList := make([]*graph.Step, 0, len(enabledSteps))
+	seenEnabled := make(map[string]struct{}, len(enabledSteps))
 
 	for _, s := range g.Steps {
 		if s.Disabled || s.Key == "" {
 			continue
 		}
-		validDeps := validateStepDependsOn(s, stepSources[s.Key], enabledSteps, disabledSteps, enabledGroups, allGroups, res)
-		if _, dup := seenClean[s.Key]; dup {
+		validateStepDependsOn(s, stepSources[s.Key], enabledSteps, disabledSteps, enabledGroups, allGroups, res)
+		if _, dup := seenEnabled[s.Key]; dup {
 			continue
 		}
-		seenClean[s.Key] = struct{}{}
-		cp := s.Clone()
-		cp.DependsOn = validDeps
-		cleanEnabled = append(cleanEnabled, cp)
+		seenEnabled[s.Key] = struct{}{}
+		enabledList = append(enabledList, s)
 	}
 
 	for _, grp := range g.Groups {
@@ -249,7 +247,9 @@ func checkDependencies(g *graph.Graph, stepSources map[string]string, res *Resul
 		}
 	}
 
-	if _, err := graph.TopoOrder(cleanEnabled); err != nil {
+	// Reuse plan's transitive pruning so cycles through disabled steps match run/emit behavior.
+	pruned := g.PruneDependencies(enabledList)
+	if _, err := graph.TopoOrder(pruned); err != nil {
 		res.add(SeverityError, "dependency_cycle", "", "", "", err.Error())
 	}
 }
@@ -259,31 +259,32 @@ func validateStepDependsOn(
 	src string,
 	enabledSteps, disabledSteps, enabledGroups, allGroups map[string]struct{},
 	res *Result,
-) []string {
-	var valid []string
+) {
 	for _, dep := range s.DependsOn {
+		if dep == s.Key {
+			res.add(SeverityError, "dependency_cycle", src, s.Key, dep,
+				fmt.Sprintf("step %q depends on itself", s.Key))
+			continue
+		}
 		if _, ok := enabledSteps[dep]; ok {
-			valid = append(valid, dep)
 			continue
 		}
 		if _, ok := enabledGroups[dep]; ok {
-			valid = append(valid, dep)
 			continue
 		}
 		if _, ok := disabledSteps[dep]; ok {
 			res.add(SeverityWarning, "disabled_depends_on", src, s.Key, dep,
-				fmt.Sprintf("step %q depends on disabled step %q (will be pruned)", s.Key, dep))
+				fmt.Sprintf("step %q depends on disabled step %q (omitted at plan time; transitive dependencies are preserved)", s.Key, dep))
 			continue
 		}
 		if _, ok := allGroups[dep]; ok {
 			res.add(SeverityWarning, "disabled_depends_on", src, s.Key, dep,
-				fmt.Sprintf("step %q depends on group %q with no enabled steps (will be pruned)", s.Key, dep))
+				fmt.Sprintf("step %q depends on group %q with no enabled steps (omitted at plan time; transitive dependencies are preserved)", s.Key, dep))
 			continue
 		}
 		res.add(SeverityError, "unknown_depends_on", src, s.Key, dep,
 			fmt.Sprintf("step %q depends on unknown step or group %q", s.Key, dep))
 	}
-	return valid
 }
 
 func checkGlobsAndMatches(

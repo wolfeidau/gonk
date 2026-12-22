@@ -558,6 +558,18 @@ func dedupeOrder(lists ...[]string) []string {
 	return out
 }
 
+// PruneDependencies clones steps and rewrites each step's DependsOn using the
+// same transitive pruning logic as Resolve, preserving edges through omitted or
+// disabled intermediate nodes while dropping dangling references.
+func (g *Graph) PruneDependencies(steps []*Step) []*Step {
+	cloned := make([]*Step, len(steps))
+	for i, s := range steps {
+		cloned[i] = s.Clone()
+	}
+	pruned, _ := pruneAndAssemble(g, cloned)
+	return pruned
+}
+
 // pruneAndAssemble drops empty groups and rewrites depends_on references so
 // omitted intermediate steps preserve transitive edges to surviving steps and
 // dangling references are cleanly removed.

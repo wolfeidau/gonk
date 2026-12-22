@@ -174,6 +174,47 @@ steps:
 	require.NotContains(t, codes, "unmatched_glob")
 }
 
+func TestCheckDetectsCycleThroughDisabledStepAndSelfDependency(t *testing.T) {
+	isolateGitEnv(t)
+
+	// Cycle passing through a disabled step: a -> b (disabled) -> c -> a.
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, "gonk.yaml", `
+steps:
+  a:
+    command: "echo a"
+    depends_on: [b]
+  b:
+    command: "echo b"
+    disable: true
+    depends_on: [c]
+  c:
+    command: "echo c"
+    depends_on: [a]
+`)
+	res, err := validate.Check(context.Background(), validate.Options{Dir: dir})
+	require.NoError(t, err)
+	require.False(t, res.OK)
+	require.Equal(t, 1, res.Errors)
+	require.Equal(t, 1, res.Warnings)
+	require.Contains(t, issueCodes(res.Issues), "dependency_cycle")
+	require.Contains(t, issueCodes(res.Issues), "disabled_depends_on")
+
+	// Direct self-dependency: a -> a.
+	selfDir := t.TempDir()
+	gitfixture.WriteFile(t, selfDir, "gonk.yaml", `
+steps:
+  a:
+    command: "echo a"
+    depends_on: [a]
+`)
+	selfRes, err := validate.Check(context.Background(), validate.Options{Dir: selfDir})
+	require.NoError(t, err)
+	require.False(t, selfRes.OK)
+	require.Equal(t, 1, selfRes.Errors)
+	require.Contains(t, issueCodes(selfRes.Issues), "dependency_cycle")
+}
+
 func TestCheckBuildkiteCacheAndLocalPlugins(t *testing.T) {
 	isolateGitEnv(t)
 	dir := t.TempDir()
