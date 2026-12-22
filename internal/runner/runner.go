@@ -26,6 +26,7 @@ type Options struct {
 	Stderr      io.Writer
 	Env         []string
 	KeepGoing   bool
+	Verbose     bool
 	Logger      *slog.Logger
 }
 
@@ -71,6 +72,8 @@ func normalizeOptions(opts Options) Options {
 type completion struct {
 	key      string
 	duration time.Duration
+	stdout   []byte
+	stderr   []byte
 	err      error
 }
 
@@ -185,10 +188,12 @@ func (s *scheduler) launch(runCtx context.Context, key string) {
 	s.opts.Logger.Info("starting step", "key", step.Key, "dir", step.Dir, "command", step.Command)
 	go func() {
 		start := time.Now()
-		err := execStep(runCtx, s.opts.RootDir, step, s.opts.Env, s.opts.Stdout, s.opts.Stderr, &s.outMu)
+		outBytes, errBytes, err := execStep(runCtx, s.opts.RootDir, step, s.opts.Env, s.opts.Stdout, s.opts.Stderr, s.opts.Verbose, &s.outMu)
 		s.doneCh <- completion{
 			key:      step.Key,
 			duration: time.Since(start),
+			stdout:   outBytes,
+			stderr:   errBytes,
 			err:      err,
 		}
 	}()
@@ -212,6 +217,10 @@ func (s *scheduler) handleCompletion(c completion, cancel context.CancelFunc) {
 	s.results[idx].Err = c.err
 
 	if c.err != nil {
+		// Suppress collateral output from steps killed after an earlier fail-fast abort.
+		if !s.opts.Verbose && !s.aborted {
+			s.flushBuffered(c.stdout, c.stderr)
+		}
 		s.opts.Logger.Error("step failed", "key", c.key, "duration", c.duration, "err", c.err)
 		s.errs = append(s.errs, fmt.Errorf("step %q failed: %w", c.key, c.err))
 		if !s.opts.KeepGoing {
@@ -230,6 +239,20 @@ func (s *scheduler) handleCompletion(c completion, cancel context.CancelFunc) {
 	}
 }
 
+func (s *scheduler) flushBuffered(outBytes, errBytes []byte) {
+	if len(outBytes) == 0 && len(errBytes) == 0 {
+		return
+	}
+	s.outMu.Lock()
+	defer s.outMu.Unlock()
+	if len(outBytes) > 0 {
+		_, _ = s.opts.Stdout.Write(outBytes)
+	}
+	if len(errBytes) > 0 {
+		_, _ = s.opts.Stderr.Write(errBytes)
+	}
+}
+
 func (s *scheduler) decrementDep(key string) {
 	s.remainingDeps[key]--
 	if s.remainingDeps[key] == 0 {
@@ -237,7 +260,7 @@ func (s *scheduler) decrementDep(key string) {
 	}
 }
 
-func execStep(ctx context.Context, rootDir string, step *graph.Step, baseEnv []string, stdout, stderr io.Writer, mu *sync.Mutex) error {
+func execStep(ctx context.Context, rootDir string, step *graph.Step, baseEnv []string, stdout, stderr io.Writer, verbose bool, mu *sync.Mutex) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, "sh", "-c", step.Command) //nolint:gosec // local build runner intentionally executes configured step commands
 	if step.Dir != "" && step.Dir != "." {
 		cmd.Dir = filepath.Join(rootDir, filepath.FromSlash(step.Dir))
@@ -264,15 +287,28 @@ func execStep(ctx context.Context, rootDir string, step *graph.Step, baseEnv []s
 	cmd.Env = env
 
 	prefix := "[" + step.Key + "] "
-	pwOut := newPrefixWriter(stdout, prefix, mu)
-	pwErr := newPrefixWriter(stderr, prefix, mu)
+	if verbose {
+		pwOut := newPrefixWriter(stdout, prefix, mu)
+		pwErr := newPrefixWriter(stderr, prefix, mu)
+		cmd.Stdout = pwOut
+		cmd.Stderr = pwErr
+
+		err := cmd.Run()
+		_ = pwOut.Flush()
+		_ = pwErr.Flush()
+		return nil, nil, err
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	pwOut := newPrefixWriter(&outBuf, prefix, nil)
+	pwErr := newPrefixWriter(&errBuf, prefix, nil)
 	cmd.Stdout = pwOut
 	cmd.Stderr = pwErr
 
 	err := cmd.Run()
 	_ = pwOut.Flush()
 	_ = pwErr.Flush()
-	return err
+	return outBuf.Bytes(), errBuf.Bytes(), err
 }
 
 type prefixWriter struct {
@@ -303,9 +339,13 @@ func (p *prefixWriter) Write(data []byte) (int, error) {
 		copy(line[len(p.prefix):], b[:idx+1])
 		p.buf.Next(idx + 1)
 
-		p.mu.Lock()
+		if p.mu != nil {
+			p.mu.Lock()
+		}
 		_, err := p.w.Write(line)
-		p.mu.Unlock()
+		if p.mu != nil {
+			p.mu.Unlock()
+		}
 		if err != nil {
 			return len(data), err
 		}
@@ -324,8 +364,12 @@ func (p *prefixWriter) Flush() error {
 	line[len(line)-1] = '\n'
 	p.buf.Reset()
 
-	p.mu.Lock()
+	if p.mu != nil {
+		p.mu.Lock()
+	}
 	_, err := p.w.Write(line)
-	p.mu.Unlock()
+	if p.mu != nil {
+		p.mu.Unlock()
+	}
 	return err
 }

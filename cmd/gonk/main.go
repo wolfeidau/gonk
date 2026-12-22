@@ -136,7 +136,7 @@ func registerCommonFlags(fs *flag.FlagSet, defaultMode string) (*commonFlags, er
 	fs.BoolVar(&c.all, "all", all, "Run all enabled steps regardless of git diff (env: GONK_ALL)")
 	fs.Var(&c.shadow, "shadow", "Shadow mode: false, true, or default-branch (env: GONK_SHADOW)")
 	fs.Var(&c.only, "only", "Limit execution to specific step keys or app names (env: GONK_ONLY)")
-	fs.BoolVar(&c.verbose, "verbose", verbose, "Enable debug logging to stderr (env: GONK_VERBOSE)")
+	fs.BoolVar(&c.verbose, "verbose", verbose, "Enable debug logging and stream passing step output (env: GONK_VERBOSE)")
 	fs.BoolVar(&c.noBanner, "no-banner", noBanner, "Disable ASCII banner output on stderr (env: GONK_NO_BANNER)")
 	return c, nil
 }
@@ -318,6 +318,7 @@ func runExec(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		Stdout:      stdout,
 		Stderr:      stderr,
 		KeepGoing:   *keepGoing,
+		Verbose:     c.verbose,
 		Logger:      logger,
 	})
 

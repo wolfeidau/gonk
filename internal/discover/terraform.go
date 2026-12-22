@@ -12,6 +12,8 @@ import (
 	"github.com/wolfeidau/gonk/internal/graph"
 )
 
+const terraformValidateCommand = `tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT && TF_DATA_DIR="$tmp" terraform init -backend=false -input=false && TF_DATA_DIR="$tmp" terraform validate`
+
 var (
 	tfModuleStartRe = regexp.MustCompile(`(?m)^\s*module\s+"[^"]+"\s*\{`)
 	tfSourceAttrRe  = regexp.MustCompile(`(?m)^\s*source\s*=\s*"([^"]+)"`)
@@ -80,7 +82,7 @@ func addTerraformStack(g *graph.Graph, absRoot string, allStacks []string, dir, 
 	})
 	g.Steps = append(g.Steps,
 		newConventionStep(appName, "fmt", dir, "terraform fmt -check -recursive -diff", slices.Clone(baseInclude), baseExclude),
-		newConventionStep(appName, "validate", dir, "terraform init -backend=false -input=false && terraform validate", slices.Clone(baseInclude), baseExclude),
+		newConventionStep(appName, "validate", dir, terraformValidateCommand, slices.Clone(baseInclude), baseExclude),
 		newConventionStep(appName, "tflint", dir, "tflint", tflintInclude, baseExclude),
 	)
 

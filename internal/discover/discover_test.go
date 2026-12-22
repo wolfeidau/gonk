@@ -2,7 +2,11 @@ package discover_test
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -227,12 +231,19 @@ output "env" { value = "staging" }
 
 	// Default convention steps are strictly read-only: fmt, validate, tflint.
 	var prodSteps []string
+	var validateCmd string
 	for _, s := range g.Steps {
 		if s.App == "prod" {
 			prodSteps = append(prodSteps, s.Key)
+			if s.Key == "prod-validate" {
+				validateCmd = s.Command
+			}
 		}
 	}
 	require.Equal(t, []string{"prod-fmt", "prod-validate", "prod-tflint"}, prodSteps)
+	require.Contains(t, validateCmd, "TF_DATA_DIR=")
+	require.Contains(t, validateCmd, "terraform init -backend=false -input=false")
+	require.Contains(t, validateCmd, "terraform validate")
 
 	// Apply manifest overrides to opt in to plan and gated apply.
 	require.NoError(t, manifest.Apply(context.Background(), dir, g, nil))
@@ -334,6 +345,76 @@ func TestDiscoverBunWorkspaceAndCrossLanguageInputs(t *testing.T) {
 	}, graph.ResolveOptions{})
 	require.NoError(t, err)
 	require.Equal(t, []string{"backend", "web"}, selectedApps(apiPlan))
+}
+
+func TestDiscoverTerraformValidateIsolatesTFDataDir(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, "infra/main.tf", "output \"ok\" { value = true }\n")
+	gitfixture.WriteFile(t, dir, "infra/.terraform/terraform.tfstate", "{\"backend\":{\"type\":\"s3\"}}\n")
+
+	g, err := discover.Discover(context.Background(), dir, nil)
+	require.NoError(t, err)
+
+	var validateStep *graph.Step
+	for _, s := range g.Steps {
+		if s.Key == "infra-validate" {
+			validateStep = s
+			break
+		}
+	}
+	require.NotNil(t, validateStep)
+
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "tf.log")
+	stub := `#!/bin/sh
+set -eu
+printf '%s|%s\n' "${TF_DATA_DIR:-}" "$*" >> "` + logPath + `"
+if [ "${FAIL_VALIDATE:-}" = "1" ] && [ "$1" = "validate" ]; then
+  exit 1
+fi
+`
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "terraform"), []byte(stub), 0o755))
+
+	runValidate := func(extraEnv ...string) error {
+		cmd := exec.Command("sh", "-c", validateStep.Command)
+		cmd.Dir = filepath.Join(dir, "infra")
+		cmd.Env = append(append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH")), extraEnv...)
+		return cmd.Run()
+	}
+
+	// Passing run shares one isolated temp TF_DATA_DIR and removes it on exit.
+	require.NoError(t, runValidate())
+	lines := strings.Split(strings.TrimSpace(readFileString(t, logPath)), "\n")
+	require.Len(t, lines, 2)
+	initDir, initArgs, ok := strings.Cut(lines[0], "|")
+	require.True(t, ok)
+	valDir, valArgs, ok := strings.Cut(lines[1], "|")
+	require.True(t, ok)
+	require.NotEmpty(t, initDir)
+	require.Equal(t, initDir, valDir)
+	require.NotEqual(t, filepath.Join(dir, "infra", ".terraform"), initDir)
+	require.Equal(t, "init -backend=false -input=false", initArgs)
+	require.Equal(t, "validate", valArgs)
+	_, statErr := os.Stat(initDir)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+
+	// Failing validate preserves non-zero exit and still removes its temp TF_DATA_DIR.
+	require.NoError(t, os.Truncate(logPath, 0))
+	require.Error(t, runValidate("FAIL_VALIDATE=1"))
+	failLines := strings.Split(strings.TrimSpace(readFileString(t, logPath)), "\n")
+	require.Len(t, failLines, 2)
+	failDir, _, ok := strings.Cut(failLines[0], "|")
+	require.True(t, ok)
+	require.NotEmpty(t, failDir)
+	_, statErr = os.Stat(failDir)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+}
+
+func readFileString(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(data)
 }
 
 func findApp(t *testing.T, g *graph.Graph, name string) *graph.App {

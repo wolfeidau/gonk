@@ -24,7 +24,9 @@
       "effective_inputs": {
         "include": [
           "examples/go-app/**/*.go",
-          "examples/go-app/go.{mod,sum}",
+          "examples/go-app/go.{mod,sum}"
+        ],
+        "global_include": [
           ".buildkite/**",
           "gonk.yaml"
         ]
@@ -43,7 +45,9 @@
       "effective_inputs": {
         "include": [
           "examples/terraform-app/*.tf",
-          "examples/terraform-app/modules/label/**/*.tf",
+          "examples/terraform-app/modules/label/**/*.tf"
+        ],
+        "global_include": [
           ".buildkite/**",
           "gonk.yaml"
         ]
@@ -62,7 +66,9 @@
       "effective_inputs": {
         "include": [
           "examples/terraform-app/*.tf",
-          "examples/terraform-app/modules/label/**/*.tf",
+          "examples/terraform-app/modules/label/**/*.tf"
+        ],
+        "global_include": [
           ".buildkite/**",
           "gonk.yaml"
         ]
@@ -78,7 +84,9 @@
       "effective_inputs": {
         "include": [
           "examples/bun-app/apps/web/**",
-          "examples/bun-app/bun.lock",
+          "examples/bun-app/bun.lock"
+        ],
+        "global_include": [
           ".buildkite/**",
           "gonk.yaml"
         ]

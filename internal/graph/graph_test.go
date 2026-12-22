@@ -146,6 +146,92 @@ func TestResolveGlobalInputAndExclude(t *testing.T) {
 	require.Len(t, globalPlan.SelectedGroups, 2)
 }
 
+func TestResolveNegatedGlobalInputs(t *testing.T) {
+	g := sampleGraph()
+	g.GlobalInputs = []string{
+		".buildkite/**",
+		"gonk.yaml",
+		"!.buildkite/deploy/**",
+		"!.buildkite/release/**",
+		".buildkite/deploy/shared.yml",
+	}
+	g.Steps = append(g.Steps, &graph.Step{
+		Key:     "deploy-lint",
+		Label:   "deploy: lint",
+		App:     "deploy",
+		Group:   "deploy",
+		Command: "echo deploy-lint",
+		Inputs:  graph.Inputs{Include: []string{".buildkite/deploy/**"}},
+	})
+	g.Groups = append(g.Groups, &graph.Group{Key: "deploy", Label: "Deploy"})
+
+	// Non-negated .buildkite file still triggers all steps globally.
+	ciPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{".buildkite/pipeline.yml"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Len(t, ciPlan.SelectedSteps, 4)
+
+	// Negated .buildkite/release/** does not trigger global invalidation -> NoOp.
+	releasePlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{".buildkite/release/mise.toml"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.True(t, releasePlan.NoOp)
+	require.Empty(t, releasePlan.SelectedSteps)
+
+	// Negated .buildkite/deploy/** skips global invalidation, while still matching a step watching it.
+	deployPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{".buildkite/deploy/mise.toml"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.False(t, deployPlan.NoOp)
+	require.Len(t, deployPlan.SelectedSteps, 1)
+	require.Equal(t, "deploy-lint", deployPlan.SelectedSteps[0].Key)
+
+	// Re-included path after negation triggers all steps globally again.
+	reIncludePlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{".buildkite/deploy/shared.yml"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Len(t, reIncludePlan.SelectedSteps, 4)
+	require.Contains(t, reIncludePlan.Decisions[0].Reason, `.buildkite/deploy/shared.yml`)
+
+	// EffectiveInputs keeps step includes separate from ordered global_inputs (including ! negations and re-includes).
+	deployStep := g.Steps[len(g.Steps)-1]
+	deployStep.Inputs.Include = append(deployStep.Inputs.Include, ".buildkite/deploy/shared.yml")
+	eff := g.EffectiveInputs(deployStep)
+	require.Equal(t, []string{".buildkite/deploy/**", ".buildkite/deploy/shared.yml"}, eff.Include)
+	require.Equal(t, g.GlobalInputs, eff.GlobalInclude)
+}
+
+func TestResolveInvalidNegatedGlobalInputFailsOpen(t *testing.T) {
+	for _, bad := range []string{"!", "![unclosed"} {
+		t.Run(bad, func(t *testing.T) {
+			g := sampleGraph()
+			g.GlobalInputs = []string{".buildkite/**", bad}
+
+			plan, err := graph.Resolve(g, gitdiff.Result{
+				Mode:         gitdiff.ModeCI,
+				Status:       gitdiff.StatusDiff,
+				ChangedPaths: []string{"docs/README.md"},
+			}, graph.ResolveOptions{})
+			require.NoError(t, err)
+			require.Len(t, plan.SelectedSteps, 3)
+			require.NotEmpty(t, plan.Warnings)
+			require.Contains(t, plan.Warnings[0], "fail-open on global_inputs")
+		})
+	}
+}
+
 func TestResolveInvalidGlobFailsOpen(t *testing.T) {
 	g := &graph.Graph{
 		Steps: []*graph.Step{
