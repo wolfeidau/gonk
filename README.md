@@ -10,8 +10,9 @@
 
 ```sh
 gonk plan --explain
-gonk run
-gonk emit --fetch-base | buildkite-agent pipeline upload --no-interpolation
+gonk validate --strict
+gonk run --mise
+set -euo pipefail && gonk emit --fetch-base --validate=strict | buildkite-agent pipeline upload --no-interpolation
 ```
 
 ## Install
@@ -94,15 +95,16 @@ Run only the steps affected by your current changes in `depends_on` order:
 gonk run
 ```
 
-Run everything, or target specific apps or step keys:
+Run everything, isolate per-app `mise` toolchains to match CI, or target specific apps or step keys:
 
 ```sh
 gonk run --all
+gonk run --mise --all
 gonk run --only api,web --all
-gonk run --only api-test --all
+gonk run --only api-test --verbose --all
 ```
 
-CI-only step fields (`plugins`, `agents`, `secrets`, `concurrency`, `if`) are ignored during `gonk run`, so the same build, lint, and test commands run locally and in CI.
+By default, `gonk run` buffers step output and prints logs only for failed steps (pass `--verbose` to stream passing steps). Adding `--mise` enforces each directory's scoped `mise.toml`/`mise.lock` with `MISE_CEILING_PATHS` and `MISE_LOCKED=1` so root tools cannot leak into subdirectory steps. CI-only step fields (`plugins`, `agents`, `secrets`, `concurrency`, `if`) are ignored during `gonk run`, so the same build, lint, and test commands run locally and in CI.
 
 ### 3. Add `gonk.yaml` only where you need overrides
 
@@ -141,9 +143,10 @@ global_excludes:
   - "**/*.md"
 ```
 
-Preview the generated Buildkite pipeline locally before pushing:
+Validate your manifests, globs, dependencies, and `.buildkite/cache.yml` references, then preview the generated Buildkite pipeline locally before pushing:
 
 ```sh
+gonk validate --strict
 gonk emit --all
 ```
 
@@ -210,7 +213,7 @@ Always enable `set -euo pipefail` when piping `gonk emit` into `buildkite-agent 
 | `gonk mcp` | Run a read-only MCP stdio server exposing `gonk_graph`, `gonk_plan`, `gonk_simulate`, and `gonk_validate` |
 | `gonk version` | Print build version, commit, and timestamp |
 
-Common flags and environment variables (CLI flags override `GONK_*` env vars):
+Common flags and environment variables (CLI flags override `GONK_*` env vars; optional-value flags such as `--shadow=default-branch` and `--validate=strict` require `=` syntax):
 
 - `--dir <path>` / `GONK_DIR`: repository root directory (default `.`)
 - `--base <ref>` / `GONK_BASE`: explicit Git base ref to diff against (for example `origin/main`)
@@ -238,9 +241,30 @@ Additional `gonk emit` options:
 - `--annotate` / `GONK_ANNOTATE`: send the `<details>` annotation directly to `buildkite-agent annotate` via stdin (`--annotation-style` / `GONK_ANNOTATION_STYLE`, `--annotation-context` / `GONK_ANNOTATION_CONTEXT`)
 - `--pipeline-out` / `GONK_PIPELINE_OUT`, `--annotation-out` / `GONK_ANNOTATION_OUT`, `--shadow-out` / `GONK_SHADOW_OUT`: optional file outputs for Buildkite `artifact_paths`
 
+Additional `gonk validate` options:
+
+- `--strict` / `GONK_STRICT`: treat warnings (such as unmatched manifest globs or `depends_on` references to disabled steps) as validation failures
+- `--json`: output structured validation results as JSON
+
 Read-only MCP server for coding agents (`gonk mcp`):
 
-- Exposes `gonk_graph`, `gonk_plan` (offline, never fetches remotes), `gonk_simulate`, and `gonk_validate` over stdio with `ReadOnlyHint: true`. Configure an MCP client with command `gonk` and args `["mcp", "--dir", "/path/to/repo"]`.
+All tools run offline with `ReadOnlyHint: true` (never fetching remotes or executing commands) and re-run discovery on each call:
+
+- `gonk_graph`: inspect discovered apps, traced dependencies, global inputs/excludes, groups, and effective watched inputs
+- `gonk_plan`: evaluate the current local or CI diff against the task graph
+- `gonk_simulate`: test hypothetical `changed_paths` without modifying files or invoking Git
+- `gonk_validate`: statically validate manifests, dependencies, input globs, and `.buildkite/cache.yml` references
+
+```json
+{
+  "mcpServers": {
+    "gonk": {
+      "command": "gonk",
+      "args": ["mcp", "--dir", "/path/to/repo"]
+    }
+  }
+}
+```
 
 Run `gonk <command> --help` for the full flag list.
 
@@ -251,11 +275,12 @@ Run `gonk <command> --help` for the full flag list.
 | Ecosystem | Marker files | Dependency tracing | Default steps |
 | :--- | :--- | :--- | :--- |
 | Go | `go.mod` | `GOPROXY=off go list -e -deps` for local repo modules (`replace` / `go.work`) | `lint` (`golangci-lint` if `.golangci.{yml,yaml}` exists, else `go vet`), `test` (`go test -race -count=1 ./...`), `build` (`goreleaser build --snapshot --clean --single-target` if `.goreleaser.{yml,yaml}` exists, else `go build ./...`) |
-| Terraform | `*.tf` (excluding `modules/` directories as standalone stacks) | Recursive local HCL `module { source = "..." }` resolution | `fmt`, `validate`, `tflint` |
+| Terraform | `*.tf` (excluding `modules/` directories as standalone stacks) | Recursive local HCL `module { source = "..." }` resolution | `fmt` (`terraform fmt -check -recursive -diff`), `validate` (`terraform init -backend=false -input=false && terraform validate` in an isolated temporary `TF_DATA_DIR`), `tflint` |
 | Bun | `package.json` with `bun.lock` or `bun.lockb` (including `workspaces`) | Transitive `workspace:*` package graph | `typecheck`, `test`, `build` (only for scripts declared in `package.json`) |
 
 Supported `gonk.yaml` fields:
 
+- Top-level fields: `name` (override app name), `group` (override Buildkite group label), `add_inputs`, `exclude_inputs`, plus root-only `global_inputs` (supports ordered `!` negations) and `global_excludes`.
 - Step overrides: `disable: true`, `label`, `command`, `dir`, `env`, `depends_on` (short sibling names like `validate` resolve to `<app>-validate`), `always_run`, `inputs`, `add_inputs`, `exclude_inputs`.
 - CI metadata: `plugins`, `agents`, `matrix` (list or `setup`/`adjustments`), `secrets` (string list, `{key, environment_variable}` list, or `ENV_VAR: SECRET_KEY` mapping), `artifact_paths`, `retry`, `concurrency`, `concurrency_group`, `if`, `timeout_in_minutes`.
 - Custom steps: any key not matching a convention step creates a new step that inherits the owning app's discovered inputs and traced dependencies unless `inputs` or `always_run: true` is set.
@@ -277,6 +302,7 @@ go vet ./... && go test -race -count=1 ./...
 golangci-lint run ./...
 shellcheck install.sh .buildkite/plugins/*/hooks/*
 go mod tidy -diff
+go run ./cmd/gonk validate --strict
 ```
 
 When `BUILDKITE_AGENT_BIN` is set (or automatically on Buildkite CI agents), `internal/emit` also validates every golden YAML fixture in `internal/emit/testdata/` against `buildkite-agent pipeline upload --dry-run --no-interpolation --format json`, and `internal/agentdiff` verifies upstream `buildkite/agent` parity across all 25 Git scenarios.
