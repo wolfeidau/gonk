@@ -129,11 +129,13 @@ steps:
     if: 'build.branch == "main"'
 ```
 
-You can also place a `gonk.yaml` at the repository root to declare repository-wide `global_inputs` or `global_excludes` (or overrides for a root Go/Terraform/Bun project):
+You can also place a `gonk.yaml` at the repository root to declare repository-wide `global_inputs` (including `!` negations to carve out subdirectories of auto-discovered `.buildkite/**` without blocking per-step `inputs`) or `global_excludes` (or overrides for a root Go/Terraform/Bun project):
 
 ```yaml
 global_inputs:
   - ".buildkite/**"
+  - "!.buildkite/deploy/**"
+  - "!.buildkite/release/**"
 
 global_excludes:
   - "**/*.md"
@@ -211,7 +213,7 @@ Common flags and environment variables (CLI flags override `GONK_*` env vars):
 - `--all` / `GONK_ALL`: run all enabled steps regardless of Git diff
 - `--shadow[=false|true|default-branch]` / `GONK_SHADOW`: run the full pipeline while recording the would-be change-filtered subset (`default-branch` activates on `BUILDKITE_PIPELINE_DEFAULT_BRANCH` and tags)
 - `--only <keys>` / `GONK_ONLY`: limit execution to specific app names or step keys (comma-separated or repeatable)
-- `--verbose` / `GONK_VERBOSE`: enable debug logs on stderr (stdout stays clean for piping)
+- `--verbose` / `GONK_VERBOSE`: enable debug logs on stderr and stream passing step output in `gonk run` (by default `gonk run` buffers step output and prints logs only on failure)
 - `--no-banner` / `GONK_NO_BANNER`: disable the ASCII banner on stderr (color is auto-enabled on TTYs and Buildkite, and respects `NO_COLOR`)
 
 Additional `gonk plan` options:

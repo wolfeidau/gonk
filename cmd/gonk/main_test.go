@@ -166,13 +166,14 @@ func TestCLIRunExecutesSelectedStepsLocally(t *testing.T) {
 	require.Contains(t, stderr, "gonk: PASS alpha-test")
 	require.NotContains(t, stdout, "beta-")
 
-	// Local mode picks up dirty working-tree change in beta!
+	// Local mode picks up dirty working-tree change in beta; default run suppresses passing stdout.
 	gitfixture.WriteFile(t, checkout, "apps/beta/main.go", "package main\n// local dirty\nfunc main() {}\n")
 	stdout, stderr, err = runGonk(t, checkout, nil, "run", "--only", "beta")
 	require.NoError(t, err, "stdout=%s stderr=%s", stdout, stderr)
-	require.Contains(t, stdout, "[beta-lint] beta-lint\n")
-	require.Contains(t, stdout, "[beta-test] beta-test\n")
-	require.Contains(t, stdout, "[beta-build] beta-build\n")
+	require.Empty(t, stdout)
+	require.Contains(t, stderr, "gonk: PASS beta-lint")
+	require.Contains(t, stderr, "gonk: PASS beta-test")
+	require.Contains(t, stderr, "gonk: PASS beta-build")
 }
 
 func TestCLIRunNoOpAndKeepGoing(t *testing.T) {
@@ -205,7 +206,16 @@ steps:
 	require.Contains(t, stderr, "no steps matched changed files")
 
 	// --all + --keep-going runs both lint (fails) and independent test (passes).
+	// Default output flushes only the failed step and suppresses the passing step.
 	stdout, stderr, err = runGonk(t, checkout, nil, "run", "--all", "--keep-going", "--concurrency", "1")
+	require.Error(t, err)
+	require.Contains(t, stdout, "[beta-lint] fail-lint\n")
+	require.NotContains(t, stdout, "pass-test")
+	require.Contains(t, stderr, "gonk: FAIL beta-lint")
+	require.Contains(t, stderr, "gonk: PASS beta-test")
+
+	// With --verbose, passing step output is also streamed.
+	stdout, stderr, err = runGonk(t, checkout, nil, "run", "--all", "--keep-going", "--concurrency", "1", "--verbose")
 	require.Error(t, err)
 	require.Contains(t, stdout, "[beta-lint] fail-lint\n")
 	require.Contains(t, stdout, "[beta-test] pass-test\n")
@@ -691,6 +701,34 @@ func TestPlanChangedPathSimulation(t *testing.T) {
 			require.Contains(t, conflictErr, tc.want)
 		})
 	}
+}
+
+func TestPlanNegatedGlobalInputsRealBinary(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, ".buildkite/pipeline.yml", "steps: []\n")
+	gitfixture.WriteFile(t, dir, ".buildkite/deploy/mise.toml", "[tools]\n")
+	gitfixture.WriteFile(t, dir, "go.mod", "module example.com/app\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "main.go", "package main\nfunc main() {}\n")
+	gitfixture.WriteFile(t, dir, "gonk.yaml", `
+global_inputs:
+  - "!.buildkite/deploy/**"
+`)
+
+	// Negated path skips global trigger -> noop.
+	noopOut, stderr, err := runGonk(t, dir, nil, "plan", "--changed-path", ".buildkite/deploy/mise.toml", "--json")
+	require.NoError(t, err, "stderr=%s", stderr)
+	var noopPlan graph.Plan
+	require.NoError(t, json.Unmarshal([]byte(noopOut), &noopPlan))
+	require.True(t, noopPlan.NoOp)
+	require.Contains(t, noopPlan.GlobalInputs, "!.buildkite/deploy/**")
+
+	// Other .buildkite path still triggers all steps.
+	ciOut, stderr, err := runGonk(t, dir, nil, "plan", "--changed-path", ".buildkite/pipeline.yml", "--json")
+	require.NoError(t, err, "stderr=%s", stderr)
+	var ciPlan graph.Plan
+	require.NoError(t, json.Unmarshal([]byte(ciOut), &ciPlan))
+	require.False(t, ciPlan.NoOp)
+	require.Len(t, ciPlan.SelectedSteps, 3)
 }
 
 func TestMCPStdioRealBinary(t *testing.T) {

@@ -180,3 +180,54 @@ steps:
 		{Key: "release_signing_token", EnvironmentVariable: "SIGNING_TOKEN"},
 	}, byKey["svc-build"].CI.Secrets)
 }
+
+func TestApplyNegatedGlobalInputsOverrideDiscoveredBuildkite(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, ".buildkite/pipeline.yml", "steps: []\n")
+	gitfixture.WriteFile(t, dir, ".buildkite/deploy/mise.toml", "[tools]\n")
+	gitfixture.WriteFile(t, dir, ".buildkite/release/mise.toml", "[tools]\n")
+	gitfixture.WriteFile(t, dir, "go.mod", "module example.com/svc\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "main.go", "package main\nfunc main() {}\n")
+	gitfixture.WriteFile(t, dir, "gonk.yaml", `
+global_inputs:
+  - "!.buildkite/deploy/**"
+  - "!.buildkite/release/**"
+steps:
+  deploy-check:
+    command: "echo deploy-check"
+    inputs:
+      - ".buildkite/deploy/**"
+`)
+
+	g, err := discover.Discover(context.Background(), dir, nil)
+	require.NoError(t, err)
+	require.NoError(t, manifest.Apply(context.Background(), dir, g, nil))
+
+	// Release tool bump does not trigger the CI graph.
+	releasePlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{".buildkite/release/mise.toml"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.True(t, releasePlan.NoOp)
+
+	// Deploy tool bump triggers only the dedicated deploy-check step.
+	deployPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{".buildkite/deploy/mise.toml"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Len(t, deployPlan.SelectedSteps, 1)
+	require.Equal(t, "svc-deploy-check", deployPlan.SelectedSteps[0].Key)
+
+	// Core Buildkite pipeline change still triggers all steps.
+	ciPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{".buildkite/pipeline.yml"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Len(t, ciPlan.SelectedSteps, 4)
+}

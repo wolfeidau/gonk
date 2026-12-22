@@ -3,6 +3,7 @@ package graph
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"drjosh.dev/zzglob"
 
@@ -286,7 +287,7 @@ func evaluateFiltered(g *Graph, changedPaths []string, onlySet map[string]struct
 
 func compileGlobalGlobs(g *Graph) ([]compiledGlob, []compiledGlob, []string, error) {
 	var warnings []string
-	globalInc, incErr := compileGlobs(g.GlobalInputs)
+	globalInc, incErr := compileGlobalInputGlobs(g.GlobalInputs)
 	globalExc, excErr := compileGlobs(g.GlobalExcludes)
 	if incErr != nil {
 		warnings = append(warnings, fmt.Sprintf("fail-open on global_inputs: %v", incErr))
@@ -395,6 +396,7 @@ func buildShadowReport(g *Graph, diff gitdiff.Result, onlySet map[string]struct{
 type compiledGlob struct {
 	raw     string
 	pattern *zzglob.Pattern
+	negated bool
 }
 
 func compileGlobs(patterns []string) ([]compiledGlob, error) {
@@ -412,6 +414,30 @@ func compileGlobs(patterns []string) ([]compiledGlob, error) {
 	return out, nil
 }
 
+func compileGlobalInputGlobs(patterns []string) ([]compiledGlob, error) {
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	out := make([]compiledGlob, 0, len(patterns))
+	for _, raw := range patterns {
+		expr := raw
+		negated := false
+		if trimmed, ok := strings.CutPrefix(raw, "!"); ok {
+			negated = true
+			expr = trimmed
+			if expr == "" {
+				return nil, fmt.Errorf("pattern %q: empty negated pattern", raw)
+			}
+		}
+		p, err := zzglob.Parse(expr)
+		if err != nil {
+			return nil, fmt.Errorf("pattern %q: %w", raw, err)
+		}
+		out = append(out, compiledGlob{raw: raw, pattern: p, negated: negated})
+	}
+	return out, nil
+}
+
 func matchPaths(changedPaths []string, globalInc, globalExc, stepInc, stepExc []compiledGlob) ([]string, string) {
 	var matched []string
 	var firstReason string
@@ -420,7 +446,7 @@ func matchPaths(changedPaths []string, globalInc, globalExc, stepInc, stepExc []
 		if matchesAny(cp, globalExc) {
 			continue
 		}
-		if pat, ok := firstMatch(cp, globalInc); ok {
+		if pat, ok := matchGlobalInput(cp, globalInc); ok {
 			matched = append(matched, cp)
 			if firstReason == "" {
 				firstReason = fmt.Sprintf("matched global input %q (%s)", pat, cp)
@@ -439,6 +465,26 @@ func matchPaths(changedPaths []string, globalInc, globalExc, stepInc, stepExc []
 	}
 
 	return matched, firstReason
+}
+
+func matchGlobalInput(path string, globs []compiledGlob) (string, bool) {
+	var matchedPat string
+	matched := false
+	for _, g := range globs {
+		if !g.pattern.Match(path) {
+			continue
+		}
+		if g.negated {
+			matched = false
+			matchedPat = ""
+			continue
+		}
+		if !matched {
+			matchedPat = g.raw
+			matched = true
+		}
+	}
+	return matchedPat, matched
 }
 
 func matchesAny(path string, globs []compiledGlob) bool {
