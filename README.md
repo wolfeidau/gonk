@@ -199,7 +199,7 @@ Always pass `--no-interpolation` to `buildkite-agent pipeline upload` so Buildki
 | Command | Description |
 | :--- | :--- |
 | `gonk plan` | Inspect discovered projects, changed files, and selected or omitted steps (`--explain`, `--json`, `--changed-path`) |
-| `gonk run` | Execute selected steps locally in `depends_on` order (`--concurrency`, `--keep-going`) |
+| `gonk run` | Execute selected steps locally in `depends_on` order (`--concurrency`, `--keep-going`, `--mise`) |
 | `gonk emit` | Emit Buildkite pipeline YAML or JSON and a collapsible `<details>` annotation (`--format`, `--annotation-out`, `--annotation-only`, `--shadow-out`) |
 | `gonk validate` | Statically check manifests, dependencies, input globs against repo files, and `.buildkite/cache.yml` plugin references (`--strict`, `--json`) |
 | `gonk mcp` | Run a read-only MCP stdio server exposing `gonk_graph`, `gonk_plan`, `gonk_simulate`, and `gonk_validate` |
@@ -220,6 +220,12 @@ Common flags and environment variables (CLI flags override `GONK_*` env vars):
 Additional `gonk plan` options:
 
 - `--changed-path <path>`: simulate a changed repo-relative file path instead of running Git diff (repeatable; incompatible with `--all`, `--base`, `--fetch-base`, and `--shadow`)
+
+Additional `gonk run` options:
+
+- `--concurrency <n>` / `GONK_CONCURRENCY`: maximum number of parallel steps (`0` = auto)
+- `--keep-going` / `GONK_KEEP_GOING`: continue running independent steps after a failure
+- `--mise` / `GONK_MISE`: isolate each step's `PATH` and environment using its scoped `mise.toml` with `MISE_CEILING_PATHS`, `MISE_LOCKED=1`, and an isolated `MISE_CONFIG_DIR` (mirroring CI `mise-cache` isolation and scrubbing inherited mise shims/installs from `PATH`)
 
 Additional `gonk emit` options:
 

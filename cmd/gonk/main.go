@@ -290,8 +290,13 @@ func runExec(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
+	defaultMise, err := envBool("GONK_MISE")
+	if err != nil {
+		return err
+	}
 	concurrency := fs.Int("concurrency", defaultConcurrency, "Maximum number of parallel steps, 0 = auto (env: GONK_CONCURRENCY)")
 	keepGoing := fs.Bool("keep-going", defaultKeepGoing, "Continue running independent steps after a failure (env: GONK_KEEP_GOING)")
+	miseIsolate := fs.Bool("mise", defaultMise, "Isolate each step's PATH and env using its scoped mise.toml with MISE_CEILING_PATHS and MISE_LOCKED=1 (env: GONK_MISE)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -322,6 +327,7 @@ func runExec(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		Stderr:      stderr,
 		KeepGoing:   *keepGoing,
 		Verbose:     c.verbose,
+		MiseIsolate: *miseIsolate,
 		Logger:      logger,
 	})
 

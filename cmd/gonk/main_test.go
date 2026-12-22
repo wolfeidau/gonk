@@ -872,6 +872,55 @@ steps:
 	require.Contains(t, errOut, "gonk validate: FAILED (1 error, 0 warnings)")
 }
 
+func TestCLIRunMiseIsolationFlagAndEnv(t *testing.T) {
+	dir := t.TempDir()
+	canonicalDir, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+
+	gitfixture.WriteFile(t, dir, "mise.toml", "[tools]\ngo = \"1.27.5\"\n")
+	gitfixture.WriteFile(t, dir, "apps/svc/go.mod", "module example.com/svc\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "apps/svc/main.go", "package main\nfunc main() {}\n")
+	gitfixture.WriteFile(t, dir, "apps/svc/mise.toml", "[tools]\ngo = \"1.27.4\"\n")
+	gitfixture.WriteFile(t, dir, "apps/svc/gonk.yaml", `
+steps:
+  lint:
+    command: "printf 'ceiling=%s locked=%s marker=%s\n' \"$MISE_CEILING_PATHS\" \"$MISE_LOCKED\" \"$FROM_MISE\""
+  test:
+    disable: true
+  build:
+    disable: true
+`)
+
+	stubDir := t.TempDir()
+	miseStub := filepath.Join(stubDir, "mise")
+	require.NoError(t, os.WriteFile(miseStub, []byte(`#!/bin/sh
+set -eu
+shift 2
+case "$1" in
+  ls) printf '{}\n' ;;
+  env) printf '{"PATH":"%s","FROM_MISE":"isolated"}\n' "$PATH" ;;
+  *) exit 1 ;;
+esac
+`), 0o755))
+
+	pathEnv := stubDir + string(os.PathListSeparator) + "/usr/bin:/bin"
+
+	// --mise enables scoped ceiling isolation.
+	stdout, stderr, err := runGonk(t, dir, map[string]string{"PATH": pathEnv}, "run", "--all", "--mise", "--verbose")
+	require.NoError(t, err, "stdout=%s stderr=%s", stdout, stderr)
+	require.Contains(t, stdout, "[svc-lint] ceiling="+canonicalDir+" locked=1 marker=isolated\n")
+
+	// GONK_MISE=true also enables isolation.
+	stdout, stderr, err = runGonk(t, dir, map[string]string{"PATH": pathEnv, "GONK_MISE": "true"}, "run", "--all", "--verbose")
+	require.NoError(t, err, "stdout=%s stderr=%s", stdout, stderr)
+	require.Contains(t, stdout, "[svc-lint] ceiling="+canonicalDir+" locked=1 marker=isolated\n")
+
+	// Invalid GONK_MISE fails fast.
+	_, stderr, err = runGonk(t, dir, map[string]string{"GONK_MISE": "maybe"}, "run", "--all")
+	require.Error(t, err)
+	require.Contains(t, stderr, "GONK_MISE")
+}
+
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
