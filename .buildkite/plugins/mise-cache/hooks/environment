@@ -10,6 +10,8 @@ mise_dir="${BUILDKITE_PLUGIN_MISE_CACHE_DIR:-.}"
 # mise itself lives in the cached directory too, so a warm cache needs nothing from GitHub. Must match target_paths in .buildkite/cache.yml.
 export MISE_DATA_DIR="${HOME}/.cache/gonk-${cache_name}"
 export MISE_CONFIG_DIR="${MISE_DATA_DIR}/config"
+export RUSTUP_HOME="${MISE_DATA_DIR}/rustup"
+export CARGO_HOME="${MISE_DATA_DIR}/cargo"
 export MISE_YES=1
 export MISE_LOCKED=1
 export MISE_TRUSTED_CONFIG_PATHS="${checkout_root}"

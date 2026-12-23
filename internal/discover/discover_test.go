@@ -410,6 +410,402 @@ fi
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
+func TestDiscoverRustVirtualWorkspaceNestedCratesAndDeps(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, "Cargo.toml", `
+[workspace]
+resolver = "2"
+members = [
+  "common",
+  "engine",
+  "engine/bench",
+  "engine/ffi",
+  "crates/*",
+]
+exclude = ["fuzz"]
+
+[workspace.dependencies]
+common = { path = "./common", package = "demo-common" }
+`)
+	gitfixture.WriteFile(t, dir, "Cargo.lock", "# lock\n")
+	gitfixture.WriteFile(t, dir, ".cargo/config.toml", "[build]\n")
+	gitfixture.WriteFile(t, dir, "rust-toolchain.toml", "[toolchain]\nchannel = \"1.100.1\"\n")
+	gitfixture.WriteFile(t, dir, "rustfmt.toml", "edition = \"2024\"\n")
+	gitfixture.WriteFile(t, dir, "clippy.toml", "msrv = \"1.100.1\"\n")
+
+	gitfixture.WriteFile(t, dir, "common/Cargo.toml", "[package]\nname = \"demo-common\"\nversion = \"0.1.0\"\n")
+	gitfixture.WriteFile(t, dir, "common/src/lib.rs", "pub fn id() -> u32 { 1 }\n")
+
+	gitfixture.WriteFile(t, dir, "engine/Cargo.toml", `
+[package]
+name = "demo-engine"
+version = "0.1.0"
+
+[dependencies]
+common.workspace = true
+`)
+	gitfixture.WriteFile(t, dir, "engine/src/lib.rs", "pub fn run() -> u32 { 2 }\n")
+
+	gitfixture.WriteFile(t, dir, "engine/bench/Cargo.toml", `
+[package]
+name = "engine-bench"
+version = "0.1.0"
+
+[dependencies]
+engine = { path = "..", package = "demo-engine" }
+`)
+	gitfixture.WriteFile(t, dir, "engine/bench/src/main.rs", "fn main() {}\n")
+
+	gitfixture.WriteFile(t, dir, "engine/ffi/Cargo.toml", `
+[package]
+name = "engine-ffi"
+version = "0.1.0"
+
+[target.'cfg(unix)'.dependencies]
+engine = { path = "..", package = "demo-engine" }
+`)
+	gitfixture.WriteFile(t, dir, "engine/ffi/src/lib.rs", "pub fn c_api() {}\n")
+
+	gitfixture.WriteFile(t, dir, "crates/cli/Cargo.toml", `
+[package]
+name = "demo-cli"
+version = "0.1.0"
+
+[dev-dependencies]
+common = { workspace = true }
+`)
+	gitfixture.WriteFile(t, dir, "crates/cli/src/main.rs", "fn main() {}\n")
+
+	// Excluded workspace member and build artifacts under target/ must be ignored.
+	gitfixture.WriteFile(t, dir, "fuzz/Cargo.toml", "[package]\nname = \"demo-fuzz\"\nversion = \"0.1.0\"\n")
+	gitfixture.WriteFile(t, dir, "target/package/generated/Cargo.toml", "[package]\nname = \"ignored-gen\"\nversion = \"0.1.0\"\n")
+
+	g, err := discover.Discover(context.Background(), dir, nil)
+	require.NoError(t, err)
+
+	// Virtual workspace root and excluded fuzz crate are not apps; 5 member crates discovered.
+	require.Len(t, g.Apps, 5)
+	benchApp := findApp(t, g, "engine-bench")
+	require.Equal(t, "rust", benchApp.Kind)
+	require.Equal(t, []string{"common", "engine"}, benchApp.Dependencies)
+
+	ffiApp := findApp(t, g, "engine-ffi")
+	require.Equal(t, []string{"common", "engine"}, ffiApp.Dependencies)
+
+	cliApp := findApp(t, g, "demo-cli")
+	require.Equal(t, []string{"common"}, cliApp.Dependencies)
+
+	byKey := make(map[string]*graph.Step, len(g.Steps))
+	for _, s := range g.Steps {
+		byKey[s.Key] = s
+	}
+	require.Equal(t, "cargo fmt -p demo-engine --check", byKey["demo-engine-fmt"].Command)
+	require.Equal(t, "cargo clippy -p demo-engine --all-targets -- -D warnings", byKey["demo-engine-lint"].Command)
+	require.Equal(t, "cargo test -p demo-engine", byKey["demo-engine-test"].Command)
+
+	// Editing nested engine/bench/src/main.rs triggers ONLY engine-bench (not parent demo-engine or sibling engine-ffi).
+	benchPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"engine/bench/src/main.rs"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"engine-bench"}, selectedApps(benchPlan))
+
+	// Editing engine/src/lib.rs triggers demo-engine, engine-bench, and engine-ffi (not demo-common or demo-cli).
+	enginePlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"engine/src/lib.rs"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"demo-engine", "engine-bench", "engine-ffi"}, selectedApps(enginePlan))
+
+	// Editing common/src/lib.rs triggers all 5 crates transitively.
+	commonPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"common/src/lib.rs"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Len(t, selectedApps(commonPlan), 5)
+
+	// Editing rustfmt.toml triggers only *-fmt steps; editing clippy.toml triggers only *-lint steps.
+	fmtPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"rustfmt.toml"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Len(t, fmtPlan.SelectedSteps, 5)
+	for _, s := range fmtPlan.SelectedSteps {
+		require.True(t, strings.HasSuffix(s.Key, "-fmt"), "unexpected step %s", s.Key)
+	}
+
+	clippyPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"clippy.toml"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Len(t, clippyPlan.SelectedSteps, 5)
+	for _, s := range clippyPlan.SelectedSteps {
+		require.True(t, strings.HasSuffix(s.Key, "-lint"), "unexpected step %s", s.Key)
+	}
+
+	// Editing Cargo.lock or .cargo/config.toml invalidates all workspace crates.
+	for _, wsFile := range []string{"Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml"} {
+		wsPlan, err := graph.Resolve(g, gitdiff.Result{
+			Mode:         gitdiff.ModeCI,
+			Status:       gitdiff.StatusDiff,
+			ChangedPaths: []string{wsFile},
+		}, graph.ResolveOptions{})
+		require.NoError(t, err)
+		require.Len(t, selectedApps(wsPlan), 5, "file=%s", wsFile)
+	}
+}
+
+func TestDiscoverRustStandaloneAndRootPackageWorkspace(t *testing.T) {
+	// Standalone crate (no [workspace]) uses unscoped cargo commands.
+	soloDir := t.TempDir()
+	gitfixture.WriteFile(t, soloDir, "Cargo.toml", "[package]\nname = \"solo-tool\"\nversion = \"0.1.0\"\n")
+	gitfixture.WriteFile(t, soloDir, "src/main.rs", "fn main() {}\n")
+
+	soloGraph, err := discover.Discover(context.Background(), soloDir, nil)
+	require.NoError(t, err)
+	require.Len(t, soloGraph.Apps, 1)
+	require.Equal(t, "solo-tool", soloGraph.Apps[0].Name)
+	require.Equal(t, "cargo fmt --check", soloGraph.Steps[0].Command)
+	require.Equal(t, "cargo clippy --all-targets -- -D warnings", soloGraph.Steps[1].Command)
+	require.Equal(t, "cargo test", soloGraph.Steps[2].Command)
+
+	// Root-package workspace ([package] + [workspace]) scopes commands with -p and excludes member dirs from root crate.
+	wsDir := t.TempDir()
+	gitfixture.WriteFile(t, wsDir, "Cargo.toml", `
+[package]
+name = "root-pkg"
+version = "0.1.0"
+
+[workspace]
+members = ["sub"]
+`)
+	gitfixture.WriteFile(t, wsDir, "src/lib.rs", "pub fn root() {}\n")
+	gitfixture.WriteFile(t, wsDir, "sub/Cargo.toml", "[package]\nname = \"sub-pkg\"\nversion = \"0.1.0\"\n")
+	gitfixture.WriteFile(t, wsDir, "sub/src/lib.rs", "pub fn sub() {}\n")
+
+	wsGraph, err := discover.Discover(context.Background(), wsDir, nil)
+	require.NoError(t, err)
+	require.Len(t, wsGraph.Apps, 2)
+	require.Equal(t, "cargo test -p root-pkg", wsGraph.Steps[2].Command)
+
+	// Editing sub/src/lib.rs must trigger sub-pkg only, not root-pkg.
+	subPlan, err := graph.Resolve(wsGraph, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"sub/src/lib.rs"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"sub-pkg"}, selectedApps(subPlan))
+}
+
+func TestDiscoverRustTargetModuleAndNonRustTargetDir(t *testing.T) {
+	dir := t.TempDir()
+	// Rust crate with a real source module named target (src/target/mod.rs) and a Cargo build output dir (target/).
+	gitfixture.WriteFile(t, dir, "rust-svc/Cargo.toml", "[package]\nname = \"rust-svc\"\nversion = \"0.1.0\"\n")
+	gitfixture.WriteFile(t, dir, "rust-svc/src/target/mod.rs", "pub fn build() {}\n")
+	gitfixture.WriteFile(t, dir, "rust-svc/target/package/ignored/Cargo.toml", "[package]\nname = \"ignored\"\nversion = \"0.1.0\"\n")
+
+	// Non-Rust directory named target (no sibling Cargo.toml) must still be discovered.
+	gitfixture.WriteFile(t, dir, "services/target/go.mod", "module example.com/targetsvc\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "services/target/main.go", "package main\nfunc main() {}\n")
+
+	g, err := discover.Discover(context.Background(), dir, nil)
+	require.NoError(t, err)
+	require.Len(t, g.Apps, 2)
+	findApp(t, g, "rust-svc")
+	findApp(t, g, "target")
+
+	// Editing src/target/mod.rs must trigger rust-svc.
+	modPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"rust-svc/src/target/mod.rs"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"rust-svc"}, selectedApps(modPlan))
+
+	// Artifacts inside rust-svc/target/ are still excluded.
+	targetPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"rust-svc/target/debug/out.rs"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.True(t, targetPlan.NoOp)
+}
+
+func TestDiscoverRustMarkdownTriggersLintAndTestNotFmt(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, "Cargo.toml", "[workspace]\nmembers = [\"lib\", \"app\"]\n")
+	gitfixture.WriteFile(t, dir, "lib/Cargo.toml", "[package]\nname = \"doc-lib\"\nversion = \"0.1.0\"\n")
+	gitfixture.WriteFile(t, dir, "lib/src/lib.rs", "#![doc = include_str!(\"../README.md\")]\n")
+	gitfixture.WriteFile(t, dir, "lib/README.md", "# Docs\n")
+	gitfixture.WriteFile(t, dir, "app/Cargo.toml", "[package]\nname = \"doc-app\"\nversion = \"0.1.0\"\n[dependencies]\ndoc-lib = { path = \"../lib\" }\n")
+	gitfixture.WriteFile(t, dir, "app/src/main.rs", "fn main() {}\n")
+
+	g, err := discover.Discover(context.Background(), dir, nil)
+	require.NoError(t, err)
+
+	plan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"lib/README.md"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+
+	var keys []string
+	for _, s := range plan.SelectedSteps {
+		keys = append(keys, s.Key)
+	}
+	slices.Sort(keys)
+	require.Equal(t, []string{"doc-app-lint", "doc-app-test", "doc-lib-lint", "doc-lib-test"}, keys)
+}
+
+func TestDiscoverRustImplicitWorkspaceMembersExcludedTracingAndPatches(t *testing.T) {
+	dir := t.TempDir()
+	// Subdir workspace with root package, empty members (implicit path member sub),
+	// literal member crates/x overriding exclude=["crates"], excluded crate b -> c,
+	// and a local [patch.crates-io] entry.
+	gitfixture.WriteFile(t, dir, "rs/Cargo.toml", `
+[package]
+name = "ws-root"
+version = "0.1.0"
+
+[workspace]
+members = ["crates/x", "other"]
+exclude = ["crates", "excluded-b"]
+
+[workspace.dependencies]
+other = { path = "other" }
+
+[dependencies]
+sub = { path = "sub" }
+
+[patch.crates-io]
+patched-dep = { path = "vendored/patched-dep" }
+`)
+	gitfixture.WriteFile(t, dir, "rs/src/lib.rs", "pub fn root() {}\n")
+	gitfixture.WriteFile(t, dir, "rs/other/Cargo.toml", "[package]\nname = \"other\"\nversion = \"0.1.0\"\n")
+	gitfixture.WriteFile(t, dir, "rs/other/src/lib.rs", "pub fn other() {}\n")
+	gitfixture.WriteFile(t, dir, "rs/sub/Cargo.toml", "[package]\nname = \"sub\"\nversion = \"0.1.0\"\n[dependencies]\nother.workspace = true\n")
+	gitfixture.WriteFile(t, dir, "rs/sub/src/lib.rs", "pub fn sub() {}\n")
+
+	gitfixture.WriteFile(t, dir, "rs/crates/x/Cargo.toml", "[package]\nname = \"crate-x\"\nversion = \"0.1.0\"\n[dependencies]\nexcluded-b = { path = \"../../excluded-b\" }\n")
+	gitfixture.WriteFile(t, dir, "rs/crates/x/src/lib.rs", "pub fn x() {}\n")
+	gitfixture.WriteFile(t, dir, "rs/crates/y/Cargo.toml", "[package]\nname = \"crate-y\"\nversion = \"0.1.0\"\n")
+	gitfixture.WriteFile(t, dir, "rs/crates/y/src/lib.rs", "pub fn y() {}\n")
+
+	gitfixture.WriteFile(t, dir, "rs/excluded-b/Cargo.toml", "[package]\nname = \"excluded-b\"\nversion = \"0.1.0\"\n[dependencies]\ntransitive-c = { path = \"../transitive-c\" }\n")
+	gitfixture.WriteFile(t, dir, "rs/excluded-b/src/lib.rs", "pub fn b() {}\n")
+	gitfixture.WriteFile(t, dir, "rs/transitive-c/Cargo.toml", "[package]\nname = \"transitive-c\"\nversion = \"0.1.0\"\n")
+	gitfixture.WriteFile(t, dir, "rs/transitive-c/src/lib.rs", "pub fn c() {}\n")
+
+	gitfixture.WriteFile(t, dir, "rs/vendored/patched-dep/Cargo.toml", "[package]\nname = \"patched-dep\"\nversion = \"0.1.0\"\n")
+	gitfixture.WriteFile(t, dir, "rs/vendored/patched-dep/src/lib.rs", "pub fn p() {}\n")
+
+	g, err := discover.Discover(context.Background(), dir, nil)
+	require.NoError(t, err)
+
+	// Literal member crate-x wins over exclude=["crates"], while crate-y and excluded-b are omitted and recorded.
+	findApp(t, g, "crate-x")
+	for _, a := range g.Apps {
+		require.NotEqual(t, "crate-y", a.Name)
+		require.NotEqual(t, "excluded-b", a.Name)
+	}
+	require.Equal(t, []graph.OmittedApp{
+		{Name: "crate-y", Dir: "rs/crates/y", Kind: "rust", Reason: "excluded by Cargo workspace rs/Cargo.toml"},
+		{Name: "excluded-b", Dir: "rs/excluded-b", Kind: "rust", Reason: "excluded by Cargo workspace rs/Cargo.toml"},
+	}, g.OmittedApps)
+
+	// Implicit member sub watches workspace root configs and traces other.workspace = true.
+	subApp := findApp(t, g, "sub")
+	require.Contains(t, subApp.Dependencies, "rs/other")
+	require.Contains(t, subApp.Dependencies, "rs/vendored/patched-dep")
+
+	otherPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"rs/other/src/lib.rs"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Contains(t, selectedApps(otherPlan), "sub")
+
+	// Deleting missing workspace config files (Cargo.lock, rust-toolchain.toml, .cargo/config.toml, clippy.toml)
+	// still selects workspace members including implicit member sub.
+	for _, deleted := range []string{"rs/Cargo.lock", "rs/rust-toolchain.toml", "rs/.cargo/config.toml", "rs/clippy.toml"} {
+		delPlan, err := graph.Resolve(g, gitdiff.Result{
+			Mode:         gitdiff.ModeCI,
+			Status:       gitdiff.StatusDiff,
+			ChangedPaths: []string{deleted},
+		}, graph.ResolveOptions{})
+		require.NoError(t, err)
+		require.Contains(t, selectedApps(delPlan), "sub", "deleted=%s", deleted)
+		require.Contains(t, selectedApps(delPlan), "crate-x", "deleted=%s", deleted)
+	}
+
+	// Dependency tracing traverses through excluded-b to transitive-c.
+	transPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"rs/transitive-c/src/lib.rs"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Contains(t, selectedApps(transPlan), "crate-x")
+
+	// Editing local [patch.crates-io] crate triggers workspace members.
+	patchPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"rs/vendored/patched-dep/src/lib.rs"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Contains(t, selectedApps(patchPlan), "crate-x")
+	require.Contains(t, selectedApps(patchPlan), "sub")
+}
+
+func TestDiscoverRustUnparsableCargoTomlFailsOpen(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, "Cargo.toml", "[workspace\nbroken toml\n")
+	gitfixture.WriteFile(t, dir, "crates/bad/Cargo.toml", "[package\nname = \"bad\"\n")
+	gitfixture.WriteFile(t, dir, "crates/bad/src/lib.rs", "pub fn bad() {}\n")
+
+	g, err := discover.Discover(context.Background(), dir, nil)
+	require.NoError(t, err)
+	require.Len(t, g.Apps, 2)
+
+	badApp := findApp(t, g, "bad")
+	require.Equal(t, "crates/bad", badApp.Dir)
+
+	// Changing broken member Cargo.toml selects the fallback crate with unscoped commands.
+	memberPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"crates/bad/Cargo.toml"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"bad"}, selectedApps(memberPlan))
+	require.Equal(t, "cargo test", memberPlan.SelectedSteps[2].Command)
+
+	// Changing broken root Cargo.toml selects the fallback root target.
+	rootPlan, err := graph.Resolve(g, gitdiff.Result{
+		Mode:         gitdiff.ModeCI,
+		Status:       gitdiff.StatusDiff,
+		ChangedPaths: []string{"Cargo.toml"},
+	}, graph.ResolveOptions{})
+	require.NoError(t, err)
+	require.Len(t, rootPlan.SelectedSteps, 3)
+}
+
 func readFileString(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)

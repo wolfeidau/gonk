@@ -1,0 +1,28 @@
+steps:
+  fmt:
+    retry:
+      automatic:
+        - exit_status: 75
+          limit: 2
+    plugins:
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/rust-app
+          name: mise_rust_app
+  lint:
+    retry:
+      automatic:
+        - exit_status: 75
+          limit: 2
+    plugins:
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/rust-app
+          name: mise_rust_app
+  test:
+    retry:
+      automatic:
+        - exit_status: 75
+          limit: 2
+    plugins:
+      - ./.buildkite/plugins/mise-cache:
+          dir: examples/rust-app
+          name: mise_rust_app
