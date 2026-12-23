@@ -1022,6 +1022,25 @@ steps:
 	require.Contains(t, shadowSpaceErr, "unexpected positional arguments")
 }
 
+func TestCLIOmittedRustWorkspaceCratesInExplainAndAnnotation(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, "Cargo.toml", "[workspace]\nmembers = [\"a\"]\nexclude = [\"b\"]\n")
+	gitfixture.WriteFile(t, dir, "a/Cargo.toml", "[package]\nname = \"crate-a\"\nversion = \"0.1.0\"\n")
+	gitfixture.WriteFile(t, dir, "a/src/lib.rs", "pub fn a() {}\n")
+	gitfixture.WriteFile(t, dir, "b/Cargo.toml", "[package]\nname = \"crate-b\"\nversion = \"0.1.0\"\n")
+	gitfixture.WriteFile(t, dir, "b/src/lib.rs", "pub fn b() {}\n")
+
+	explainOut, stderr, err := runGonk(t, dir, nil, "plan", "--explain", "--all")
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.Contains(t, explainOut, "Omitted apps:")
+	require.Contains(t, explainOut, "crate-b (kind=rust, dir=b): excluded by Cargo workspace Cargo.toml")
+
+	annOut, stderr, err := runGonk(t, dir, nil, "emit", "--all", "--annotation-only")
+	require.NoError(t, err, "stderr=%s", stderr)
+	require.Contains(t, annOut, "### Omitted apps")
+	require.Contains(t, annOut, "| `crate-b` | `rust` | `b` | excluded by Cargo workspace Cargo.toml |")
+}
+
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

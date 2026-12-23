@@ -5,12 +5,23 @@ import "maps"
 // Graph is the plain intermediate representation shared across discovery,
 // manifest overrides, change filtering, local execution, and Buildkite emission.
 type Graph struct {
-	RootDir        string   `json:"root_dir,omitempty"`
-	GlobalInputs   []string `json:"global_inputs,omitempty"`
-	GlobalExcludes []string `json:"global_excludes,omitempty"`
-	Apps           []*App   `json:"apps,omitempty"`
-	Groups         []*Group `json:"groups,omitempty"`
-	Steps          []*Step  `json:"steps"`
+	RootDir        string       `json:"root_dir,omitempty"`
+	GlobalInputs   []string     `json:"global_inputs,omitempty"`
+	GlobalExcludes []string     `json:"global_excludes,omitempty"`
+	Apps           []*App       `json:"apps,omitempty"`
+	OmittedApps    []OmittedApp `json:"omitted_apps,omitempty"`
+	Groups         []*Group     `json:"groups,omitempty"`
+	Steps          []*Step      `json:"steps"`
+}
+
+// OmittedApp records a project directory intentionally skipped during discovery
+// (such as a crate excluded by a Cargo workspace) so --explain and CI annotations
+// can explain why no steps were generated for it.
+type OmittedApp struct {
+	Name   string `json:"name"`
+	Dir    string `json:"dir"`
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
 }
 
 // App describes a discovered or manifest-defined project in the repository.

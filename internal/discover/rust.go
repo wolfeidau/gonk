@@ -93,6 +93,12 @@ func discoverRust(g *graph.Graph, scan *repoScan, usedNames map[string]struct{},
 
 	for _, rc := range allCrates {
 		if rc.excluded {
+			g.OmittedApps = append(g.OmittedApps, graph.OmittedApp{
+				Name:   rc.pkgName,
+				Dir:    rc.dir,
+				Kind:   "rust",
+				Reason: fmt.Sprintf("excluded by Cargo workspace %s", cargoManifestRelPath(rc.wsRoot)),
+			})
 			continue
 		}
 		baseName := rc.pkgName
@@ -656,4 +662,11 @@ func rustMarkdownExcludes(dir string, depDirs []string) []string {
 		exc = appendUnique(exc, prefixGlob(depDir, "**/*.md"))
 	}
 	return exc
+}
+
+func cargoManifestRelPath(dir string) string {
+	if dir == "" || dir == "." {
+		return "Cargo.toml"
+	}
+	return dir + "/Cargo.toml"
 }

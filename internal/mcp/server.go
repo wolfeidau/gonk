@@ -47,11 +47,12 @@ type GraphStep struct {
 
 // GraphOutput is the structured result returned by gonk_graph.
 type GraphOutput struct {
-	Apps           []*graph.App   `json:"apps"`
-	GlobalInputs   []string       `json:"global_inputs,omitempty"`
-	GlobalExcludes []string       `json:"global_excludes,omitempty"`
-	Groups         []*graph.Group `json:"groups,omitempty"`
-	Steps          []GraphStep    `json:"steps"`
+	Apps           []*graph.App       `json:"apps"`
+	OmittedApps    []graph.OmittedApp `json:"omitted_apps,omitempty"`
+	GlobalInputs   []string           `json:"global_inputs,omitempty"`
+	GlobalExcludes []string           `json:"global_excludes,omitempty"`
+	Groups         []*graph.Group     `json:"groups,omitempty"`
+	Steps          []GraphStep        `json:"steps"`
 }
 
 // PlanInput configures the gonk_plan tool.
@@ -225,6 +226,7 @@ func (h *handler) handleGraph(ctx context.Context, _ *sdkmcp.CallToolRequest, in
 
 	return nil, GraphOutput{
 		Apps:           apps,
+		OmittedApps:    slices.Clone(g.OmittedApps),
 		GlobalInputs:   slices.Clone(g.GlobalInputs),
 		GlobalExcludes: slices.Clone(g.GlobalExcludes),
 		Groups:         groups,

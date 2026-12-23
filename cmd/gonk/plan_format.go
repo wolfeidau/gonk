@@ -63,6 +63,13 @@ func writePlanExplainMeta(b *strings.Builder, plan *graph.Plan) {
 		}
 	}
 
+	if len(plan.OmittedApps) > 0 {
+		b.WriteString("\nOmitted apps:\n")
+		for _, app := range plan.OmittedApps {
+			fmt.Fprintf(b, "  - %s (kind=%s, dir=%s): %s\n", app.Name, app.Kind, app.Dir, app.Reason)
+		}
+	}
+
 	if len(plan.GlobalInputs) > 0 {
 		fmt.Fprintf(b, "\nGlobal inputs: %s\n", strings.Join(plan.GlobalInputs, ", "))
 	}

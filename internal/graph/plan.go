@@ -58,6 +58,7 @@ type Plan struct {
 	Mode           PlanMode       `json:"mode"`
 	Diff           gitdiff.Result `json:"diff"`
 	Apps           []*App         `json:"apps,omitempty"`
+	OmittedApps    []OmittedApp   `json:"omitted_apps,omitempty"`
 	GlobalInputs   []string       `json:"global_inputs,omitempty"`
 	GlobalExcludes []string       `json:"global_excludes,omitempty"`
 	SelectedGroups []*Group       `json:"selected_groups,omitempty"`
@@ -90,6 +91,7 @@ func Resolve(g *Graph, diff gitdiff.Result, opts ResolveOptions) (*Plan, error) 
 		Mode:           planMode(diff, opts.Shadow),
 		Diff:           diff,
 		Apps:           g.Apps,
+		OmittedApps:    slices.Clone(g.OmittedApps),
 		GlobalInputs:   slices.Clone(g.GlobalInputs),
 		GlobalExcludes: slices.Clone(g.GlobalExcludes),
 	}

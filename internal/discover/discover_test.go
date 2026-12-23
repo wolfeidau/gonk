@@ -716,12 +716,16 @@ patched-dep = { path = "vendored/patched-dep" }
 	g, err := discover.Discover(context.Background(), dir, nil)
 	require.NoError(t, err)
 
-	// Literal member crate-x wins over exclude=["crates"], while crate-y and excluded-b are omitted.
+	// Literal member crate-x wins over exclude=["crates"], while crate-y and excluded-b are omitted and recorded.
 	findApp(t, g, "crate-x")
 	for _, a := range g.Apps {
 		require.NotEqual(t, "crate-y", a.Name)
 		require.NotEqual(t, "excluded-b", a.Name)
 	}
+	require.Equal(t, []graph.OmittedApp{
+		{Name: "crate-y", Dir: "rs/crates/y", Kind: "rust", Reason: "excluded by Cargo workspace rs/Cargo.toml"},
+		{Name: "excluded-b", Dir: "rs/excluded-b", Kind: "rust", Reason: "excluded by Cargo workspace rs/Cargo.toml"},
+	}, g.OmittedApps)
 
 	// Implicit member sub watches workspace root configs and traces other.workspace = true.
 	subApp := findApp(t, g, "sub")

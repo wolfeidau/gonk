@@ -23,6 +23,7 @@ func RenderAnnotation(plan *graph.Plan) string {
 	writeAnnotationChangedFiles(&b, plan.Diff.ChangedPaths)
 	writeAnnotationSelected(&b, plan)
 	writeAnnotationOmitted(&b, plan.Decisions)
+	writeAnnotationOmittedApps(&b, plan.OmittedApps)
 	writeAnnotationShadow(&b, plan)
 
 	b.WriteString("</details>\n")
@@ -108,6 +109,19 @@ func writeAnnotationOmitted(b *strings.Builder, decisions []graph.Decision) {
 	b.WriteString("| --- | --- | --- |\n")
 	for _, d := range omitted {
 		fmt.Fprintf(b, "| `%s` | `%s` | %s |\n", d.Key, dashIfEmpty(d.App), escapeTableCell(d.Reason))
+	}
+	b.WriteString("\n")
+}
+
+func writeAnnotationOmittedApps(b *strings.Builder, apps []graph.OmittedApp) {
+	if len(apps) == 0 {
+		return
+	}
+	b.WriteString("### Omitted apps\n\n")
+	b.WriteString("| App | Kind | Dir | Reason |\n")
+	b.WriteString("| --- | --- | --- | --- |\n")
+	for _, a := range apps {
+		fmt.Fprintf(b, "| `%s` | `%s` | `%s` | %s |\n", a.Name, a.Kind, a.Dir, escapeTableCell(a.Reason))
 	}
 	b.WriteString("\n")
 }
