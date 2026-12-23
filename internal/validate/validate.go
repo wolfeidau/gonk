@@ -62,7 +62,6 @@ var walkSkippedDirs = map[string]struct{}{
 	".terraform":   {},
 	"vendor":       {},
 	"node_modules": {},
-	"target":       {},
 	"dist":         {},
 }
 
@@ -548,10 +547,8 @@ func walkRepoFiles(ctx context.Context, absRoot string) ([]string, error) {
 			return walkErr
 		}
 		if d.IsDir() {
-			if p != absRoot {
-				if _, skip := walkSkippedDirs[d.Name()]; skip {
-					return filepath.SkipDir
-				}
+			if p != absRoot && shouldSkipWalkDir(p, d.Name()) {
+				return filepath.SkipDir
 			}
 			return nil
 		}
@@ -567,6 +564,18 @@ func walkRepoFiles(ctx context.Context, absRoot string) ([]string, error) {
 	}
 	slices.Sort(files)
 	return files, nil
+}
+
+func shouldSkipWalkDir(fullPath, name string) bool {
+	if _, skip := walkSkippedDirs[name]; skip {
+		return true
+	}
+	if name == "target" {
+		if info, err := os.Stat(filepath.Join(filepath.Dir(fullPath), "Cargo.toml")); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 type buildkiteCacheFile struct {

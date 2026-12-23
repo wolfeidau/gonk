@@ -15,12 +15,13 @@ import (
 )
 
 type cargoManifest struct {
-	Package           *cargoPackage              `toml:"package"`
-	Workspace         *cargoWorkspace            `toml:"workspace"`
-	Dependencies      map[string]cargoDepSpec    `toml:"dependencies"`
-	DevDependencies   map[string]cargoDepSpec    `toml:"dev-dependencies"`
-	BuildDependencies map[string]cargoDepSpec    `toml:"build-dependencies"`
-	Target            map[string]cargoTargetDeps `toml:"target"`
+	Package           *cargoPackage                      `toml:"package"`
+	Workspace         *cargoWorkspace                    `toml:"workspace"`
+	Dependencies      map[string]cargoDepSpec            `toml:"dependencies"`
+	DevDependencies   map[string]cargoDepSpec            `toml:"dev-dependencies"`
+	BuildDependencies map[string]cargoDepSpec            `toml:"build-dependencies"`
+	Target            map[string]cargoTargetDeps         `toml:"target"`
+	Patch             map[string]map[string]cargoDepSpec `toml:"patch"`
 }
 
 type cargoPackage struct {
@@ -68,6 +69,7 @@ type rustCrate struct {
 	manifest    cargoManifest
 	wsRoot      string
 	inWorkspace bool
+	excluded    bool
 }
 
 func discoverRust(g *graph.Graph, scan *repoScan, usedNames map[string]struct{}, logger *slog.Logger) {
@@ -75,24 +77,24 @@ func discoverRust(g *graph.Graph, scan *repoScan, usedNames map[string]struct{},
 		return
 	}
 
-	parsed := loadCargoManifests(scan)
-	if len(parsed) == 0 {
+	parsed, failed := loadCargoManifests(scan, logger)
+	allCrates := collectRustCrates(scan.absRoot, scan.cargoTomlDirs, parsed, failed, logger)
+	if len(allCrates) == 0 {
 		return
 	}
 
-	crates := collectRustCrates(scan.cargoTomlDirs, parsed)
-	if len(crates) == 0 {
-		return
-	}
-
-	crateByDir := make(map[string]*rustCrate, len(crates))
-	allCrateDirs := make([]string, 0, len(crates))
-	for _, rc := range crates {
+	// Keep excluded crates in crateByDir so dependency tracing still traverses through them.
+	crateByDir := make(map[string]*rustCrate, len(allCrates))
+	allCrateDirs := make([]string, 0, len(allCrates))
+	for _, rc := range allCrates {
 		crateByDir[rc.dir] = rc
 		allCrateDirs = append(allCrateDirs, rc.dir)
 	}
 
-	for _, rc := range crates {
+	for _, rc := range allCrates {
+		if rc.excluded {
+			continue
+		}
 		baseName := rc.pkgName
 		if baseName == "" {
 			if rc.dir == "." {
@@ -106,24 +108,40 @@ func discoverRust(g *graph.Graph, scan *repoScan, usedNames map[string]struct{},
 	}
 }
 
-func loadCargoManifests(scan *repoScan) map[string]cargoManifest {
+func loadCargoManifests(scan *repoScan, logger *slog.Logger) (map[string]cargoManifest, map[string]error) {
 	parsed := make(map[string]cargoManifest, len(scan.cargoTomlDirs))
+	failed := make(map[string]error)
 	for _, dir := range scan.cargoTomlDirs {
 		fullPath := filepath.Join(repoAbsDir(scan.absRoot, dir), "Cargo.toml")
 		data, err := os.ReadFile(fullPath) //nolint:gosec // Cargo.toml path is discovered inside the scanned repository root
 		if err != nil {
+			logger.Warn("failed to read Cargo.toml; registering fallback rust target", "dir", dir, "err", err)
+			failed[dir] = err
 			continue
 		}
 		var m cargoManifest
 		if _, err := toml.Decode(string(data), &m); err != nil {
+			logger.Warn("failed to parse Cargo.toml; registering fallback rust target", "dir", dir, "err", err)
+			failed[dir] = err
 			continue
 		}
 		parsed[dir] = m
 	}
-	return parsed
+	return parsed, failed
 }
 
-func collectRustCrates(cargoDirs []string, parsed map[string]cargoManifest) []*rustCrate {
+type workspaceMembership struct {
+	members  map[string]struct{}
+	excluded map[string]struct{}
+}
+
+func collectRustCrates(
+	absRoot string,
+	cargoDirs []string,
+	parsed map[string]cargoManifest,
+	failed map[string]error,
+	logger *slog.Logger,
+) []*rustCrate {
 	workspaces := make(map[string]*cargoWorkspace)
 	for _, dir := range cargoDirs {
 		if m, ok := parsed[dir]; ok && m.Workspace != nil {
@@ -131,15 +149,31 @@ func collectRustCrates(cargoDirs []string, parsed map[string]cargoManifest) []*r
 		}
 	}
 
+	wsInfo := make(map[string]workspaceMembership, len(workspaces))
+	for wsDir, ws := range workspaces {
+		wsInfo[wsDir] = computeWorkspaceMembership(absRoot, wsDir, ws, cargoDirs, parsed)
+	}
+
 	var crates []*rustCrate
 	for _, dir := range cargoDirs {
+		if _, isFailed := failed[dir]; isFailed {
+			crates = append(crates, &rustCrate{
+				dir:    dir,
+				wsRoot: dir,
+			})
+			continue
+		}
 		m, ok := parsed[dir]
 		if !ok || m.Package == nil || strings.TrimSpace(m.Package.Name) == "" {
 			continue
 		}
-		wsRoot, inWS, excluded := resolveRustWorkspace(dir, m, workspaces)
+		wsRoot, inWS, excluded := resolveRustWorkspace(dir, m, wsInfo)
 		if excluded {
-			continue
+			logger.Info("omitting workspace-excluded rust crate",
+				"dir", dir,
+				"package", strings.TrimSpace(m.Package.Name),
+				"workspace", wsRoot,
+			)
 		}
 		crates = append(crates, &rustCrate{
 			dir:         dir,
@@ -147,12 +181,114 @@ func collectRustCrates(cargoDirs []string, parsed map[string]cargoManifest) []*r
 			manifest:    m,
 			wsRoot:      wsRoot,
 			inWorkspace: inWS,
+			excluded:    excluded,
 		})
 	}
 	return crates
 }
 
-func resolveRustWorkspace(dir string, m cargoManifest, workspaces map[string]*cargoWorkspace) (wsRoot string, inWS, excluded bool) {
+func computeWorkspaceMembership(
+	absRoot, wsDir string,
+	ws *cargoWorkspace,
+	cargoDirs []string,
+	parsed map[string]cargoManifest,
+) workspaceMembership {
+	info := workspaceMembership{
+		members:  make(map[string]struct{}),
+		excluded: make(map[string]struct{}),
+	}
+
+	var queue []string
+	enqueue := func(dir string) {
+		if _, seen := info.members[dir]; seen {
+			return
+		}
+		info.members[dir] = struct{}{}
+		queue = append(queue, dir)
+	}
+
+	if rootM, ok := parsed[wsDir]; ok && rootM.Package != nil && strings.TrimSpace(rootM.Package.Name) != "" {
+		enqueue(wsDir)
+	}
+
+	for _, dir := range cargoDirs {
+		if dir == wsDir {
+			continue
+		}
+		m, ok := parsed[dir]
+		if !ok || m.Package == nil || strings.TrimSpace(m.Package.Name) == "" || m.Workspace != nil {
+			continue
+		}
+		rel, ok := relativeToWorkspaceRoot(wsDir, dir)
+		if !ok {
+			continue
+		}
+		// Literal members entries take precedence over exclude, matching Cargo.
+		if matchesLiteralCargoPath(rel, ws.Members) {
+			enqueue(dir)
+			continue
+		}
+		if matchesCargoExclude(rel, ws.Exclude) {
+			info.excluded[dir] = struct{}{}
+			continue
+		}
+		if matchesWorkspacePatterns(rel, ws.Members) {
+			enqueue(dir)
+		}
+	}
+
+	// Cargo automatically includes in-tree path dependencies reachable from the workspace
+	// root package or explicit members unless excluded or owning their own [workspace].
+	expandImplicitWorkspaceMembers(absRoot, wsDir, ws, parsed, &info, queue)
+	return info
+}
+
+func expandImplicitWorkspaceMembers(
+	absRoot, wsDir string,
+	ws *cargoWorkspace,
+	parsed map[string]cargoManifest,
+	info *workspaceMembership,
+	queue []string,
+) {
+	for len(queue) > 0 {
+		currDir := queue[0]
+		queue = queue[1:]
+		currM, ok := parsed[currDir]
+		if !ok {
+			continue
+		}
+		probe := &rustCrate{dir: currDir, manifest: currM, wsRoot: wsDir, inWorkspace: true}
+		for _, depDir := range directRustDepDirs(absRoot, probe, ws.Dependencies) {
+			if !isImplicitWorkspaceMember(wsDir, depDir, ws, parsed, info) {
+				continue
+			}
+			info.members[depDir] = struct{}{}
+			queue = append(queue, depDir)
+		}
+	}
+}
+
+func isImplicitWorkspaceMember(
+	wsDir, depDir string,
+	ws *cargoWorkspace,
+	parsed map[string]cargoManifest,
+	info *workspaceMembership,
+) bool {
+	if _, seen := info.members[depDir]; seen {
+		return false
+	}
+	if _, excl := info.excluded[depDir]; excl {
+		return false
+	}
+	depM, ok := parsed[depDir]
+	if !ok || depM.Package == nil || strings.TrimSpace(depM.Package.Name) == "" || depM.Workspace != nil {
+		return false
+	}
+	rel, ok := relativeToWorkspaceRoot(wsDir, depDir)
+	return ok && !matchesCargoExclude(rel, ws.Exclude)
+}
+
+func resolveRustWorkspace(dir string, m cargoManifest, wsInfo map[string]workspaceMembership) (wsRoot string, inWS, excluded bool) {
 	if m.Workspace != nil {
 		return dir, true, false
 	}
@@ -160,38 +296,47 @@ func resolveRustWorkspace(dir string, m cargoManifest, workspaces map[string]*ca
 	bestWS := ""
 	bestDepth := -1
 	bestExcluded := false
-	for candidate, ws := range workspaces {
+	for candidate, info := range wsInfo {
 		if candidate == dir {
-			continue
-		}
-		rel, ok := relativeToWorkspaceRoot(candidate, dir)
-		if !ok {
 			continue
 		}
 		depth := repoDirDepth(candidate)
 		if depth <= bestDepth {
 			continue
 		}
-		if matchesCargoExclude(rel, ws.Exclude) {
-			bestWS = candidate
-			bestDepth = depth
-			bestExcluded = true
-			continue
-		}
-		if matchesWorkspacePatterns(rel, ws.Members) {
+		if _, isMember := info.members[dir]; isMember {
 			bestWS = candidate
 			bestDepth = depth
 			bestExcluded = false
+			continue
+		}
+		if _, isExcl := info.excluded[dir]; isExcl {
+			bestWS = candidate
+			bestDepth = depth
+			bestExcluded = true
 		}
 	}
 
 	if bestExcluded {
-		return "", false, true
+		return bestWS, false, true
 	}
 	if bestWS != "" {
 		return bestWS, true, false
 	}
 	return dir, false, false
+}
+
+func matchesLiteralCargoPath(rel string, patterns []string) bool {
+	for _, pat := range patterns {
+		clean := strings.TrimPrefix(strings.TrimSuffix(pat, "/"), "./")
+		if clean == "" || strings.ContainsAny(clean, "*?[{") {
+			continue
+		}
+		if rel == clean {
+			return true
+		}
+	}
+	return false
 }
 
 func repoDirDepth(dir string) int {
@@ -203,7 +348,7 @@ func repoDirDepth(dir string) int {
 
 func matchesCargoExclude(rel string, patterns []string) bool {
 	for _, pat := range patterns {
-		clean := strings.TrimSuffix(pat, "/")
+		clean := strings.TrimPrefix(strings.TrimSuffix(pat, "/"), "./")
 		if clean == "" {
 			continue
 		}
@@ -226,13 +371,17 @@ func addRustCrate(
 ) {
 	depDirs := traceRustLocalDeps(absRoot, rc, parsed, crateByDir)
 	baseInclude := rustBaseIncludes(absRoot, rc, depDirs)
-	baseExclude := rustExcludes(rc.dir, depDirs, allCrateDirs)
+	baseExclude := rustExcludes(rc, depDirs, allCrateDirs)
 
 	fmtInclude := slices.Clone(baseInclude)
-	fmtInclude = appendUnique(fmtInclude, rustConfigInputs(absRoot, rc, "rustfmt.toml", ".rustfmt.toml")...)
+	fmtInclude = appendUnique(fmtInclude, rustConfigInputs(rc, "rustfmt.toml", ".rustfmt.toml")...)
+
+	// Keep Markdown watched for lint and test because crates commonly embed README doctests
+	// via #![doc = include_str!("../README.md")]; only rustfmt skips Markdown.
+	fmtExclude := appendUnique(slices.Clone(baseExclude), rustMarkdownExcludes(rc.dir, depDirs)...)
 
 	lintInclude := slices.Clone(baseInclude)
-	lintInclude = appendUnique(lintInclude, rustConfigInputs(absRoot, rc, "clippy.toml", ".clippy.toml")...)
+	lintInclude = appendUnique(lintInclude, rustConfigInputs(rc, "clippy.toml", ".clippy.toml")...)
 
 	fmtCmd, lintCmd, testCmd := rustStepCommands(rc)
 
@@ -248,7 +397,7 @@ func addRustCrate(
 		Label: appName,
 	})
 	g.Steps = append(g.Steps,
-		newConventionStep(appName, "fmt", rc.dir, fmtCmd, fmtInclude, baseExclude),
+		newConventionStep(appName, "fmt", rc.dir, fmtCmd, fmtInclude, fmtExclude),
 		newConventionStep(appName, "lint", rc.dir, lintCmd, lintInclude, baseExclude),
 		newConventionStep(appName, "test", rc.dir, testCmd, slices.Clone(baseInclude), baseExclude),
 	)
@@ -263,7 +412,7 @@ func addRustCrate(
 }
 
 func rustStepCommands(rc *rustCrate) (fmtCmd, lintCmd, testCmd string) {
-	if rc.inWorkspace {
+	if rc.inWorkspace && rc.pkgName != "" {
 		return fmt.Sprintf("cargo fmt -p %s --check", rc.pkgName),
 			fmt.Sprintf("cargo clippy -p %s --all-targets -- -D warnings", rc.pkgName),
 			fmt.Sprintf("cargo test -p %s", rc.pkgName)
@@ -283,6 +432,29 @@ func traceRustLocalDeps(
 	queue := []*rustCrate{start}
 	var depDirs []string
 
+	recordDep := func(targetDir string) {
+		if _, seen := visited[targetDir]; seen {
+			return
+		}
+		visited[targetDir] = struct{}{}
+		depDirs = append(depDirs, targetDir)
+		if depCrate, ok := crateByDir[targetDir]; ok {
+			queue = append(queue, depCrate)
+		}
+	}
+
+	// Include local [patch.*] paths from the workspace root (or standalone crate root)
+	// because patches can override transitive registry dependencies for any member.
+	patchRootDir := start.dir
+	if start.inWorkspace {
+		patchRootDir = start.wsRoot
+	}
+	if rootM, ok := parsed[patchRootDir]; ok {
+		for _, targetDir := range patchLocalDepDirs(absRoot, patchRootDir, rootM.Patch) {
+			recordDep(targetDir)
+		}
+	}
+
 	for len(queue) > 0 {
 		curr := queue[0]
 		queue = queue[1:]
@@ -295,19 +467,50 @@ func traceRustLocalDeps(
 		}
 
 		for _, targetDir := range directRustDepDirs(absRoot, curr, wsDeps) {
-			if _, seen := visited[targetDir]; seen {
-				continue
-			}
-			visited[targetDir] = struct{}{}
-			depDirs = append(depDirs, targetDir)
-			if depCrate, ok := crateByDir[targetDir]; ok {
-				queue = append(queue, depCrate)
-			}
+			recordDep(targetDir)
 		}
 	}
 
 	slices.Sort(depDirs)
 	return depDirs
+}
+
+func patchLocalDepDirs(absRoot, baseDir string, patches map[string]map[string]cargoDepSpec) []string {
+	if len(patches) == 0 {
+		return nil
+	}
+	sources := make([]string, 0, len(patches))
+	for src := range patches {
+		sources = append(sources, src)
+	}
+	slices.Sort(sources)
+
+	var deps []string
+	seen := make(map[string]struct{})
+	for _, src := range sources {
+		entries := patches[src]
+		names := make([]string, 0, len(entries))
+		for name := range entries {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			spec := entries[name]
+			if spec.Path == "" {
+				continue
+			}
+			target, ok := resolveLocalRustDepDir(absRoot, baseDir, spec.Path)
+			if !ok {
+				continue
+			}
+			if _, dup := seen[target]; dup {
+				continue
+			}
+			seen[target] = struct{}{}
+			deps = append(deps, target)
+		}
+	}
+	return deps
 }
 
 func directRustDepDirs(absRoot string, rc *rustCrate, wsDeps map[string]cargoDepSpec) []string {
@@ -381,14 +584,15 @@ func rustBaseIncludes(absRoot string, rc *rustCrate, depDirs []string) []string 
 	inc = appendUnique(inc, appToolInputs(absRoot, rc.dir, wsToolRoot)...)
 
 	if rc.inWorkspace && rc.wsRoot != rc.dir {
-		inc = appendUnique(inc, prefixGlob(rc.wsRoot, "Cargo.toml"))
-		if fileExists(filepath.Join(repoAbsDir(absRoot, rc.wsRoot), "Cargo.lock")) {
-			inc = appendUnique(inc, prefixGlob(rc.wsRoot, "Cargo.lock"))
-		}
+		inc = appendUnique(inc,
+			prefixGlob(rc.wsRoot, "Cargo.toml"),
+			prefixGlob(rc.wsRoot, "Cargo.lock"),
+		)
 	}
 
-	inc = appendUnique(inc, rustCargoDirInputs(absRoot, rc)...)
-	inc = appendUnique(inc, rustConfigInputs(absRoot, rc, "rust-toolchain", "rust-toolchain.toml")...)
+	// Watch Cargo and toolchain config globs unconditionally so deleting a config file
+	// (such as rust-toolchain.toml or .cargo/config.toml) still triggers affected crates.
+	inc = appendUnique(inc, rustConfigInputs(rc, ".cargo/**", "rust-toolchain", "rust-toolchain.toml")...)
 
 	for _, depDir := range depDirs {
 		inc = appendUnique(inc, prefixGlob(depDir, "**"))
@@ -396,24 +600,11 @@ func rustBaseIncludes(absRoot string, rc *rustCrate, depDirs []string) []string 
 	return inc
 }
 
-func rustCargoDirInputs(absRoot string, rc *rustCrate) []string {
+func rustConfigInputs(rc *rustCrate, patterns ...string) []string {
 	var inputs []string
 	for _, cand := range rustScopeDirs(rc) {
-		if dirExists(filepath.Join(repoAbsDir(absRoot, cand), ".cargo")) {
-			inputs = appendUnique(inputs, prefixGlob(cand, ".cargo/**"))
-		}
-	}
-	return inputs
-}
-
-func rustConfigInputs(absRoot string, rc *rustCrate, filenames ...string) []string {
-	var inputs []string
-	for _, cand := range rustScopeDirs(rc) {
-		absCand := repoAbsDir(absRoot, cand)
-		for _, name := range filenames {
-			if fileExists(filepath.Join(absCand, name)) {
-				inputs = appendUnique(inputs, prefixGlob(cand, name))
-			}
+		for _, pat := range patterns {
+			inputs = appendUnique(inputs, prefixGlob(cand, pat))
 		}
 	}
 	return inputs
@@ -430,19 +621,16 @@ func rustScopeDirs(rc *rustCrate) []string {
 	return dirs
 }
 
-func rustExcludes(dir string, depDirs, allCrateDirs []string) []string {
+func rustExcludes(rc *rustCrate, depDirs, allCrateDirs []string) []string {
 	watched := make(map[string]struct{}, 1+len(depDirs))
-	watched[dir] = struct{}{}
-	exc := []string{
-		prefixGlob(dir, "**/*.md"),
-		prefixGlob(dir, "**/target/**"),
+	watched[rc.dir] = struct{}{}
+	exc := []string{prefixGlob(rc.dir, "target/**")}
+	if rc.inWorkspace && rc.wsRoot != rc.dir {
+		exc = appendUnique(exc, prefixGlob(rc.wsRoot, "target/**"))
 	}
 	for _, depDir := range depDirs {
 		watched[depDir] = struct{}{}
-		exc = appendUnique(exc,
-			prefixGlob(depDir, "**/*.md"),
-			prefixGlob(depDir, "**/target/**"),
-		)
+		exc = appendUnique(exc, prefixGlob(depDir, "target/**"))
 	}
 
 	// Exclude nested sibling crates inside any watched crate directory unless
@@ -459,5 +647,13 @@ func rustExcludes(dir string, depDirs, allCrateDirs []string) []string {
 		}
 	}
 	slices.Sort(exc)
+	return exc
+}
+
+func rustMarkdownExcludes(dir string, depDirs []string) []string {
+	exc := []string{prefixGlob(dir, "**/*.md")}
+	for _, depDir := range depDirs {
+		exc = appendUnique(exc, prefixGlob(depDir, "**/*.md"))
+	}
 	return exc
 }

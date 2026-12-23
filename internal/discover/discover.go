@@ -18,7 +18,6 @@ var skippedDirs = map[string]struct{}{
 	".terraform":   {},
 	"vendor":       {},
 	"node_modules": {},
-	"target":       {},
 	"dist":         {},
 	"testdata":     {},
 }
@@ -76,7 +75,7 @@ func scanRepo(ctx context.Context, absRoot string) (*repoScan, error) {
 			return walkErr
 		}
 		if d.IsDir() {
-			if p != absRoot && shouldSkipDir(d.Name()) {
+			if p != absRoot && shouldSkipDir(p, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -117,8 +116,11 @@ func recordMarkerFile(absRoot, fullPath, name string, scan *repoScan, tfSeen map
 	return nil
 }
 
-func shouldSkipDir(name string) bool {
+func shouldSkipDir(fullPath, name string) bool {
 	if _, skip := skippedDirs[name]; skip {
+		return true
+	}
+	if name == "target" && fileExists(filepath.Join(filepath.Dir(fullPath), "Cargo.toml")) {
 		return true
 	}
 	return strings.HasPrefix(name, ".")

@@ -25,7 +25,6 @@ var skippedDirs = map[string]struct{}{
 	".git":         {},
 	"vendor":       {},
 	"node_modules": {},
-	"target":       {},
 	"dist":         {},
 	"testdata":     {},
 }
@@ -202,7 +201,7 @@ func findManifestDirs(ctx context.Context, absRoot string) ([]string, error) {
 			return walkErr
 		}
 		if d.IsDir() {
-			if p != absRoot && shouldSkipDir(d.Name()) {
+			if p != absRoot && shouldSkipDir(p, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -224,9 +223,14 @@ func findManifestDirs(ctx context.Context, absRoot string) ([]string, error) {
 	return manifestDirs, nil
 }
 
-func shouldSkipDir(name string) bool {
+func shouldSkipDir(fullPath, name string) bool {
 	if _, skip := skippedDirs[name]; skip {
 		return true
+	}
+	if name == "target" {
+		if info, err := os.Stat(filepath.Join(filepath.Dir(fullPath), "Cargo.toml")); err == nil && !info.IsDir() {
+			return true
+		}
 	}
 	return strings.HasPrefix(name, ".")
 }

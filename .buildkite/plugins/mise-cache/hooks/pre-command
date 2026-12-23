@@ -32,7 +32,9 @@ mise --cd "${mise_dir}" install --locked --quiet || exit "${retry_exit}"
 
 # Export resolved tool paths and env vars (e.g. GOROOT, RUSTUP_TOOLCHAIN) for mise_dir so
 # subsequent hooks (like go-cache running at repo root) and the step command resolve locked tools.
-eval "$(mise --cd "${mise_dir}" env -s bash)"
+# Assign first so set -e propagates a non-zero exit from mise env instead of eval swallowing it.
+mise_env="$(mise --cd "${mise_dir}" env -s bash)"
+eval "${mise_env}"
 
 # Saved as soon as the tools install, because the step's command passing says nothing about them.
 # Branches only restore, matching go-cache, so main never inherits what a branch build wrote.
