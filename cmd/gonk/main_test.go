@@ -1057,3 +1057,36 @@ func (b *syncBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+func TestCLIRunExpandsMatrixAndValidateRejectsUnknownToken(t *testing.T) {
+	r := gitfixture.NewEmpty(t)
+	r.WriteFile("apps/svc/go.mod", "module example.com/svc\n\ngo 1.27\n")
+	r.WriteFile("apps/svc/main.go", "package main\nfunc main() {}\n")
+	r.WriteFile("apps/svc/gonk.yaml", `
+steps:
+  lint:
+    disable: true
+  test:
+    command: "echo value-{{matrix}}"
+    matrix: [linux, darwin]
+  build:
+    disable: true
+`)
+	r.Commit("initial")
+
+	stdout, stderr, err := runGonk(t, r.SeedDir, nil, "run", "--all", "--only", "svc-test", "--verbose")
+	require.NoError(t, err, "stdout=%s stderr=%s", stdout, stderr)
+	require.Contains(t, stdout, "[svc-test[linux]] value-linux\n")
+	require.Contains(t, stdout, "[svc-test[darwin]] value-darwin\n")
+	require.NotContains(t, stdout+stderr, "{{matrix}}")
+
+	r.WriteFile("apps/svc/gonk.yaml", `
+steps:
+  test:
+    command: "echo {{matrix.os}}"
+    matrix: [linux]
+`)
+	stdout, stderr, err = runGonk(t, r.SeedDir, nil, "validate")
+	require.Error(t, err, "stderr=%s", stderr)
+	require.Contains(t, stdout, "[ERROR] invalid_matrix")
+}
