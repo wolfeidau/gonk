@@ -20,6 +20,21 @@ func resultKeys(results []runner.StepResult) []string {
 	return keys
 }
 
+func TestRunMatrixValuesContainingSeparators(t *testing.T) {
+	steps := []*graph.Step{{
+		Key:     "test",
+		Command: "true",
+		CI: &graph.CIMetadata{Matrix: map[string]any{"setup": map[string]any{
+			"a": []any{"1", "1,b=2"},
+			"b": []any{"2,b=3", "3"},
+		}}},
+	}}
+
+	results, err := runner.Run(context.Background(), steps, runner.Options{RootDir: t.TempDir()})
+	require.NoError(t, err)
+	require.Len(t, results, 4)
+}
+
 func TestRunMatrixDependentsWaitForAllPermutations(t *testing.T) {
 	root := t.TempDir()
 	steps := []*graph.Step{

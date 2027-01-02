@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/buildkite/go-pipeline"
@@ -143,11 +144,15 @@ func skipped(m *pipeline.Matrix, perm pipeline.MatrixPermutation) bool {
 func keySuffix(perm pipeline.MatrixPermutation) string {
 	parts := make([]string, 0, len(perm))
 	for _, dim := range slices.Sorted(maps.Keys(perm)) {
-		if dim == "" {
-			parts = append(parts, perm[dim])
-			continue
+		val := perm[dim]
+		// Quote values containing separators so distinct permutations never share a key.
+		if strings.ContainsAny(val, `,="`) {
+			val = strconv.Quote(val)
 		}
-		parts = append(parts, dim+"="+perm[dim])
+		if dim != "" {
+			val = dim + "=" + val
+		}
+		parts = append(parts, val)
 	}
 	return strings.Join(parts, ",")
 }

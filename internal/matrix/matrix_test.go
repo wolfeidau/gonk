@@ -34,6 +34,24 @@ func TestExpandList(t *testing.T) {
 	require.Equal(t, []string{"echo linux", "echo darwin"}, commands)
 }
 
+func TestExpandQuotesSeparatorsInKeys(t *testing.T) {
+	keys, _ := expand(t, "echo {{matrix.a}} {{matrix.b}}", `
+setup:
+  a: ["1", "1,b=2"]
+  b: ["2,b=3", "3"]
+`)
+	require.Equal(t, []string{
+		`svc-test[a=1,b="2,b=3"]`,
+		`svc-test[a=1,b=3]`,
+		`svc-test[a="1,b=2",b="2,b=3"]`,
+		`svc-test[a="1,b=2",b=3]`,
+	}, keys)
+
+	// A value that looks already quoted stays distinct from the value it would quote.
+	keys, _ = expand(t, "echo {{matrix}}", `["a,b", '"a,b"']`)
+	require.Equal(t, []string{`svc-test["a,b"]`, `svc-test["\"a,b\""]`}, keys)
+}
+
 func TestExpandInterpolatesLabelAndEnvWithoutMutatingInput(t *testing.T) {
 	s := matrixStep(t, "echo {{ matrix }}", `[linux]`)
 	s.Label = "test {{matrix}}"
