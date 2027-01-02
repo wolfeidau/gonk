@@ -704,6 +704,32 @@ func TestPlanChangedPathSimulation(t *testing.T) {
 	}
 }
 
+func TestPlanCustomStepAddInputsRealBinary(t *testing.T) {
+	r := gitfixture.NewEmpty(t)
+	r.WriteFile("specs/check.sh", "#!/bin/sh\n")
+	r.WriteFile("specs/model/a.cfg", "a\n")
+	r.WriteFile("specs/gonk.yaml", `
+name: specs
+steps:
+  model:
+    command: ./check.sh
+    inputs: ["specs/model/**"]
+    add_inputs: ["specs/check.sh"]
+`)
+	r.Commit("initial")
+	r.Push("main")
+	checkout := r.CloneFull("custom-add-inputs", "main")
+
+	for _, changed := range []string{"specs/check.sh", "specs/model/a.cfg"} {
+		stdout, stderr, err := runGonk(t, checkout, nil, "plan", "--changed-path", changed, "--json")
+		require.NoError(t, err, "stderr=%s", stderr)
+		var plan graph.Plan
+		require.NoError(t, json.Unmarshal([]byte(stdout), &plan))
+		require.Len(t, plan.SelectedSteps, 1, "changed=%s", changed)
+		require.Equal(t, "specs-model", plan.SelectedSteps[0].Key)
+	}
+}
+
 func TestPlanNegatedGlobalInputsRealBinary(t *testing.T) {
 	dir := t.TempDir()
 	gitfixture.WriteFile(t, dir, ".buildkite/pipeline.yml", "steps: []\n")

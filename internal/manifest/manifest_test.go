@@ -85,6 +85,29 @@ steps:
 	require.Len(t, plan.SelectedSteps, 4)
 }
 
+func TestApplyCustomStepCombinesInputsAndAddInputs(t *testing.T) {
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, "specs/gonk.yaml", `
+name: specs
+add_inputs:
+  - "api/**"
+steps:
+  model:
+    command: ./check.sh
+    inputs:
+      - "specs/model/**"
+    add_inputs:
+      - "specs/check.sh"
+`)
+
+	g := &graph.Graph{}
+	require.NoError(t, manifest.Apply(context.Background(), dir, g, nil))
+	require.Len(t, g.Steps, 1)
+
+	// Explicit step inputs still replace app-level add_inputs.
+	require.Equal(t, []string{"specs/model/**", "specs/check.sh", "specs/gonk.yaml"}, g.Steps[0].Inputs.Include)
+}
+
 func TestApplyDisableAndStrictValidation(t *testing.T) {
 	dir := t.TempDir()
 	gitfixture.WriteFile(t, dir, "go.mod", "module example.com/svc\n\ngo 1.27\n")
