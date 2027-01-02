@@ -9,10 +9,10 @@ import (
 	"strings"
 
 	"github.com/buildkite/go-pipeline"
-	"github.com/buildkite/go-pipeline/ordered"
 	"gopkg.in/yaml.v3"
 
 	"github.com/wolfeidau/gonk/internal/graph"
+	"github.com/wolfeidau/gonk/internal/matrix"
 )
 
 // Format controls emitted pipeline serialization format.
@@ -267,7 +267,7 @@ func applyCIMetadata(cs *pipeline.CommandStep, rem map[string]any, ci *graph.CIM
 		cs.Plugins = buildPlugins(ci.Plugins)
 	}
 	if ci.Matrix != nil {
-		m, err := buildMatrix(ci.Matrix)
+		m, err := matrix.Parse(ci.Matrix)
 		if err != nil {
 			return err
 		}
@@ -292,18 +292,6 @@ func applyCIMetadata(cs *pipeline.CommandStep, rem map[string]any, ci *graph.CIM
 		rem["timeout_in_minutes"] = ci.TimeoutInMinutes
 	}
 	return nil
-}
-
-func buildMatrix(raw any) (*pipeline.Matrix, error) {
-	var node yaml.Node
-	if err := node.Encode(raw); err != nil {
-		return nil, fmt.Errorf("failed to encode matrix: %w", err)
-	}
-	var m pipeline.Matrix
-	if err := ordered.Unmarshal(&node, &m); err != nil {
-		return nil, fmt.Errorf("invalid matrix configuration: %w", err)
-	}
-	return &m, nil
 }
 
 func buildSecrets(items []graph.Secret) pipeline.Secrets {

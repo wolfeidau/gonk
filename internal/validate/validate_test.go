@@ -282,6 +282,33 @@ func TestCheckMalformedManifestAndCacheFileReturnStructuredIssues(t *testing.T) 
 	require.Error(t, err)
 }
 
+func TestCheckReportsInvalidMatrix(t *testing.T) {
+	isolateGitEnv(t)
+	dir := t.TempDir()
+	gitfixture.WriteFile(t, dir, "apps/svc/go.mod", "module example.com/svc\n\ngo 1.27\n")
+	gitfixture.WriteFile(t, dir, "apps/svc/main.go", "package main\nfunc main() {}\n")
+	gitfixture.WriteFile(t, dir, "apps/svc/gonk.yaml", `
+steps:
+  lint:
+    disable: true
+    matrix: []
+  test:
+    command: "echo {{matrix.os}}"
+    matrix: [linux]
+  build:
+    command: "echo {{matrix}}"
+    matrix: [linux]
+`)
+
+	res, err := validate.Check(context.Background(), validate.Options{Dir: dir})
+	require.NoError(t, err)
+	require.False(t, res.OK)
+	require.Len(t, res.Issues, 1)
+	require.Equal(t, "invalid_matrix", res.Issues[0].Code)
+	require.Equal(t, "svc-test", res.Issues[0].Step)
+	require.Equal(t, "apps/svc/gonk.yaml", res.Issues[0].Source)
+}
+
 func issueCodes(issues []validate.Issue) []string {
 	out := make([]string, 0, len(issues))
 	for _, iss := range issues {

@@ -55,7 +55,7 @@ Conventions only auto-enable read-only, local-safe checks. Anything that mutates
 Each app (and optionally the repo root) may contain a small override manifest (for example `gonk.yaml`) that merges onto the discovered `Graph`:
 - `global_inputs`: paths that invalidate all steps in scope (for example `mise.toml`, `mise.lock`, `.buildkite/**`, and the `gonk` CLI source itself).
 - `add_inputs` / `exclude_inputs`: cross-cutting triggers (such as `api/**` triggering both Go and Bun apps) or exclusions (such as `**/*.md`).
-- Per-step overrides: `disable: true`, `command`, `env`, `depends_on`, and CI-only metadata (`plugins`, `agents`, `matrix`, `secrets`, `artifact_paths`, `retry`, `concurrency`, `if`).
+- Per-step overrides: `disable: true`, `command`, `env`, `depends_on`, `matrix` (expanded by `gonk run` as well as emitted to Buildkite), and CI-only metadata (`plugins`, `agents`, `secrets`, `artifact_paths`, `retry`, `concurrency`, `if`).
 - Custom steps: steps with no convention detector (for example Docker image builds or e2e suites).
 
 `gonk plan --explain` prints the resolved effective `Graph`, merged overrides, watched inputs, and run/omit reasons so convention behavior is always transparent.
@@ -71,7 +71,7 @@ Each app (and optionally the repo root) may contain a small override manifest (f
 
 ### 4. Local runner and Buildkite emitter (`internal/runner`, `internal/emit`)
 
-- Local runner (`gonk run`): executes selected steps in `depends_on` topological order with bounded parallelism, streaming output cleanly. Supports `--only <step>`, `--all`, and `--base <ref>`.
+- Local runner (`gonk run`): executes selected steps in `depends_on` topological order with bounded parallelism, streaming output cleanly. Expands `matrix` steps into one run per permutation. Supports `--only <step>`, `--all`, and `--base <ref>`.
 - Buildkite emitter (`gonk emit`):
   - Emits standard Buildkite YAML/JSON via `github.com/buildkite/go-pipeline`.
   - Omits unmatched steps instead of cluttering the build with skipped jobs, pruning dangling `depends_on` references and dropping empty `group` blocks.

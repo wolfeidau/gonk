@@ -106,6 +106,8 @@ gonk run --only api-test --verbose --all
 
 By default, `gonk run` buffers step output and prints logs only for failed steps (pass `--verbose` to stream passing steps). Adding `--mise` enforces each directory's scoped `mise.toml`/`mise.lock` with `MISE_CEILING_PATHS` and `MISE_LOCKED=1` so root tools cannot leak into subdirectory steps. CI-only step fields (`plugins`, `agents`, `secrets`, `concurrency`, `if`) are ignored during `gonk run`, so the same build, lint, and test commands run locally and in CI.
 
+`matrix` is the exception: `gonk run` expands it and runs the step once per permutation (for example `api-test[linux]`), substituting `{{matrix}}` tokens in `command`, `label`, and `env`. `--only api-test` selects every permutation. Adjustments with `skip` are omitted; adjustment `soft_fail` is not honoured locally, so a failing permutation fails the run.
+
 ### 3. Add `gonk.yaml` only where you need overrides
 
 Conventions enable only read-only, local-safe checks by default. Drop a `gonk.yaml` into an app directory when you want to add queues, plugins, secrets, cross-directory triggers, or opt-in steps like `terraform plan` and `apply`:
@@ -149,6 +151,30 @@ Validate your manifests, globs, dependencies, and `.buildkite/cache.yml` referen
 gonk validate --strict
 gonk emit --all
 ```
+
+#### Splitting a slow step
+
+To run independent parts of a slow step as separate jobs, define several custom steps in one `gonk.yaml`, each with its own command and `inputs`. YAML anchors remove the repetition. `inputs` paths are relative to the repository root.
+
+```yaml
+steps:
+  model-queue: &model
+    command: "make model-check SPEC=queue"
+    inputs:
+      - "specs/common/**"
+      - "specs/queue/**"
+    timeout_in_minutes: 30
+  model-lease:
+    <<: *model
+    command: "make model-check SPEC=lease"
+    inputs:
+      - "specs/common/**"
+      - "specs/lease/**"
+```
+
+Work that is not assigned to any step never runs, and nothing reports it. Add a coverage check, such as an `always_run: true` step that fails when a spec is not named by any step.
+
+If the jobs differ only by a value, use `matrix` instead. A matrix step has one set of `inputs`, so all its permutations run or skip together.
 
 ### 4. Wire up Buildkite
 

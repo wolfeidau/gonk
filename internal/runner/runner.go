@@ -42,10 +42,14 @@ type StepResult struct {
 }
 
 // Run executes steps locally in topological depends_on order with bounded parallelism.
-// CI-only metadata on steps is ignored.
+// Matrix steps run once per permutation; other CI-only metadata is ignored.
 func Run(ctx context.Context, steps []*graph.Step, opts Options) ([]StepResult, error) {
 	if len(steps) == 0 {
 		return nil, nil
+	}
+	steps, err := expandMatrices(steps)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := graph.TopoOrder(steps); err != nil {
 		return nil, err

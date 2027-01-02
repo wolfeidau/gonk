@@ -20,6 +20,7 @@ import (
 	"github.com/wolfeidau/gonk/internal/discover"
 	"github.com/wolfeidau/gonk/internal/graph"
 	"github.com/wolfeidau/gonk/internal/manifest"
+	"github.com/wolfeidau/gonk/internal/matrix"
 )
 
 const buildkiteCacheRelPath = ".buildkite/cache.yml"
@@ -132,6 +133,7 @@ func CheckGraph(ctx context.Context, rootDir string, g *graph.Graph, loaded []ma
 	stepSources := buildStepSources(g, loaded)
 	checkStepKeysAndDirs(absRoot, g, stepSources, res)
 	checkDependencies(g, stepSources, res)
+	checkMatrices(g, stepSources, res)
 	if err := checkGlobsAndMatches(ctx, absRoot, g, loaded, stepSources, res); err != nil {
 		return nil, err
 	}
@@ -214,6 +216,18 @@ func checkStepKeysAndDirs(absRoot string, g *graph.Graph, stepSources map[string
 		if !dirExists(stepDir) {
 			res.add(SeverityError, "missing_step_dir", src, s.Key, s.Dir,
 				fmt.Sprintf("step %q working directory %q does not exist", s.Key, s.Dir))
+		}
+	}
+}
+
+func checkMatrices(g *graph.Graph, stepSources map[string]string, res *Result) {
+	for _, s := range g.Steps {
+		if s.Disabled {
+			continue
+		}
+		if _, err := matrix.Expand(s); err != nil {
+			res.add(SeverityError, "invalid_matrix", stepSources[s.Key], s.Key, "",
+				fmt.Sprintf("step %q has an invalid matrix: %v", s.Key, err))
 		}
 	}
 }
