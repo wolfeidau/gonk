@@ -490,11 +490,11 @@ func customStepIncludes(app *graph.App, dir, relPath string, m *Manifest, ov Ste
 	} else {
 		// Custom steps inside a discovered app inherit its watched inputs (including traced deps).
 		include = appendUnique(include, appBaseInc...)
-		include = appendUnique(include, ov.AddInputs...)
 		if app != nil {
 			include = appendUnique(include, m.AddInputs...)
 		}
 	}
+	include = appendUnique(include, ov.AddInputs...)
 	if !alwaysRun && len(include) == 0 && dir != "." {
 		include = append(include, dir+"/**")
 	}
